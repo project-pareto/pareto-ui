@@ -194,6 +194,7 @@ export interface MapProviderProps {
   children: React.ReactNode;
   scenario?: Scenario | null;
   handleUpdateScenario: (updatedScenario: Scenario | null, setScenarioData?: boolean, propagateChanges?: string) => void;
+  disabled?: boolean;
 }
 
 export interface MapAdditionalField {

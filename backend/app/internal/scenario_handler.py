@@ -29,16 +29,16 @@ import idaes.logger as idaeslog
 from app.internal.workbooks.reader import get_data, get_input_lists
 from app.internal.settings import AppSettings
 from app.internal.workbooks.excel_api import PreprocessMapData, WriteMapDataToExcel, WriteJSONToExcel
-from app.internal.util import (
-    time_it, 
-    FormatPrompt,
-    FormatOptimizationDiagnosisPrompt,
-    summarize_long_text,
+from app.internal.util import time_it
+from app.internal.ai.chat import (
+    generate_data_update,
+    generate_optimization_diagnosis,
+    mark_diagnosis_staleness,
+    sanitize_ai_updated_scenario,
+    utc_timestamp,
 )
-    
 from app.internal.ai.configuration import ai_configuration as cborg
-from app.internal.optimization.model_diagnostics import build_diagnosis_context, DIAGNOSTIC_LIMITATION
-from app.internal.scenarios.input_schema import input_revision, with_horizon
+from app.internal.scenarios.input_schema import input_revision, is_scalar_parameter, with_horizon
 from app.internal.scenarios.inputs import read_inputs, write_inputs, sync_map_fields, changed_pipe_fields, prune_removed_map_nodes, rename_map_nodes
 
 # _log = idaeslog.getLogger(__name__)
@@ -55,6 +55,7 @@ def serialized(method):
         with self._db_lock:
             return method(self, *args, **kwargs)
     return wrapped
+
 
 class ScenarioHandler:
     """Manage the saved scenarios."""
@@ -792,74 +793,48 @@ class ScenarioHandler:
         return self._save_validation_results(scenario, result)
 
     
+    def _backfill_units_and_revision(self, id, snapshot):
+        data = snapshot.get('data_input')
+        if isinstance(data, dict) and 'units' not in data and getattr(self, 'excelsheets_path', None):
+            excel_path = self.get_excelsheet_path(id)
+            if os.path.isfile(excel_path):
+                data['units'] = get_data(excel_path)[1]['Units']
+        snapshot['input_revision'] = input_revision(snapshot)
+        return snapshot
+
+    def _get_scenario_snapshot(self, id):
+        lock = getattr(self, "_db_lock", None)
+        if lock is not None:
+            with lock:
+                snapshot = deepcopy(self.scenario_list[int(id)])
+        else:
+            snapshot = deepcopy(self.scenario_list[int(id)])
+        return self._backfill_units_and_revision(id, snapshot)
+
     @time_it
-    def generate_data_with_ai(self, id, user_prompt):
+    def generate_data_with_ai(self, id, user_prompt, validation_findings=None, conversation_history=None, staged_updates=None):
         _log.info(f"generate_data_with_ai user prompt: {user_prompt}")
         try:
-
-            scenario = self.scenario_list[id]
-            data_input = scenario.get("data_input", None)
-        except Exception as e:
-            return {
-                "error": "invalid scenario"
-            }
+            scenario = self._get_scenario_snapshot(id)
+        except Exception:
+            return {"status": "error", "errorMessage": "invalid scenario"}
         if not cborg.is_available():
-            return {
-                "error": "ai_unavailable",
-                "detail": "AI client is not configured. Provide an API key to enable AI features."
-            }
-        if data_input:
-            prompt = FormatPrompt(user_prompt=user_prompt, data=data_input)
-            # _log.info(f"full prompt: {prompt}")
-            _log.info(f"hitting cborg now")
-            resp = cborg.prompt(prompt)
-            _log.info(f"resp: {resp}")
-            answer = self._parse_ai_json_response(resp)
-
-            ## TODO: 
-            ## 1) check if the prompt response was good (resp.status)
-            ## 2) If ok, update scenario in DB
-            ## 3) We must also update the map data (need function for this) and excel sheet
-            ## 4) Optionally, we could display the updates to the user 
-
-            ## sample prompt: Can you fill in completions demand with 10000 barrels in each time period
-
-            status = answer.get("status")
-            _log.info(f"ai response status: {status}")
-            if status == "error":
-                _log.info(f"error response from AI: {answer.get('errorMessage')}")
-                return answer
-            
-            updatedScenario = answer.get("updatedScenario")
-            return answer
-        else:
-            return {
-                "error": "unable to process request"
-            }
-
-    def _parse_ai_json_response(self, response_text):
-        if isinstance(response_text, dict):
-            return response_text
-
-        response_text = response_text.strip()
-        if response_text.startswith("```"):
-            response_text = response_text.strip("`")
-            if response_text.startswith("json"):
-                response_text = response_text[4:]
-            response_text = response_text.strip()
-
-        return json.loads(response_text)
-
-    def _utc_timestamp(self):
-        return datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z")
+            return {"status": "error", "errorMessage": "AI client is not configured. Provide an API key to enable AI features."}
+        return generate_data_update(
+            scenario,
+            user_prompt,
+            cborg,
+            validation_findings=validation_findings,
+            conversation_history=conversation_history,
+            staged_updates=staged_updates,
+        )
 
     def _mark_diagnosis_outdated(self, diagnosis, reason="optimization_restarted"):
         if not isinstance(diagnosis, dict):
             return diagnosis
-
         updated = dict(diagnosis)
         updated["outdated"] = True
-        updated["outdatedAt"] = self._utc_timestamp()
+        updated["outdatedAt"] = utc_timestamp()
         updated["outdatedReason"] = reason
         return updated
 
@@ -867,92 +842,43 @@ class ScenarioHandler:
     def generate_optimization_diagnosis_with_ai(self, id, error_message):
         _log.info(f"generate_optimization_diagnosis_with_ai for scenario {id}")
         try:
-            scenario = self.scenario_list[id]
+            scenario = self._get_scenario_snapshot(id)
         except Exception:
-            return {
-                "status": "error",
-                "errorMessage": "invalid scenario"
-            }
-
+            return {"status": "error", "errorMessage": "invalid scenario"}
         if not cborg.is_available():
-            return {
-                "status": "error",
-                "errorMessage": "AI client is not configured. Provide an API key to enable AI features."
-            }
+            return {"status": "error", "errorMessage": "AI client is not configured. Provide an API key to enable AI features."}
 
-        results = scenario.get("results") or {}
-        failure_message = results.get("error") or error_message
-        if not failure_message and (results.get("status") == "Infeasible" or results.get("terminationCondition") == "infeasible"):
-            failure_message = "Optimization terminated as infeasible."
-        if not failure_message:
-            return {
-                "status": "error",
-                "errorMessage": "No optimization failure message was available to diagnose."
-            }
+        diagnosis_record, err_payload, orig_meta = generate_optimization_diagnosis(scenario, error_message, cborg)
+        if err_payload is not None:
+            return err_payload
 
-        diagnosis_context = build_diagnosis_context(scenario)
+        def _apply_diagnosis():
+            target = self.scenario_list.get(int(id))
+            if target is None:
+                return
+            updated_target = self._backfill_units_and_revision(id, deepcopy(target))
+            mark_diagnosis_staleness(diagnosis_record, updated_target, orig_meta)
+            if diagnosis_record.get("outdated"):
+                existing = updated_target.get("aiDiagnosis")
+                target_status = (updated_target.get("results") or {}).get("status")
+                if (
+                    (isinstance(existing, dict) and not existing.get("outdated"))
+                    or target_status in ("Optimized", "Preparing inputs", "Building model", "Solving model", "Generating output", "Running", "Queued")
+                ):
+                    return
+            if isinstance(updated_target.get("aiDiagnosis"), dict):
+                updated_target["previousAIDiagnosis"] = deepcopy(updated_target.get("aiDiagnosis"))
+            updated_target["aiDiagnosis"] = diagnosis_record
+            persisted = self.update_scenario(updated_target)
+            if not isinstance(persisted, dict):
+                self.scenario_list[int(id)] = updated_target
 
-        truncated_failure_message = summarize_long_text(
-            failure_message,
-            start_chars=6000,
-            end_chars=4000,
-        )
-
-        prompt = FormatOptimizationDiagnosisPrompt(
-            error_message=truncated_failure_message,
-            diagnosis_context=json.dumps(diagnosis_context, default=str),
-        )
-        _log.info("hitting cborg for optimization diagnosis")
-
-        try:
-            resp = cborg.prompt(prompt)
-            answer = self._parse_ai_json_response(resp)
-        except Exception as e:
-            _log.error(f"unable to parse diagnosis response: {e}")
-            return {
-                "status": "error",
-                "errorMessage": f"Unable to process AI diagnosis response: {e}"
-            }
-
-        if not isinstance(answer, dict):
-            return {"status": "error", "errorMessage": "AI returned an invalid diagnosis."}
-
-        if answer.get("status") != "success":
-            return {
-                "status": "error",
-                "errorMessage": str(answer.get("errorMessage") or "AI could not diagnose the optimization failure.")
-            }
-
-        if (
-            not isinstance(answer.get("summary"), str)
-            or not isinstance(answer.get("likelyCauses", []), list)
-            or not all(isinstance(item, str) for item in answer.get("likelyCauses", []))
-            or not isinstance(answer.get("cautionNotes", []), list)
-            or not all(isinstance(item, str) for item in answer.get("cautionNotes", []))
-            or not isinstance(answer.get("nextSteps"), list)
-            or not all(isinstance(step, dict) and isinstance(step.get("title"), str)
-                       and isinstance(step.get("instruction"), str)
-                       and all(step.get(key) is None or isinstance(step[key], str) for key in ("reason", "appArea"))
-                       for step in answer.get("nextSteps", []))
-        ):
-            return {"status": "error", "errorMessage": "AI returned an invalid diagnosis format. Please try again."}
-
-        diagnosis_record = {
-            "status": "success",
-            "summary": answer.get("summary", ""),
-            "likelyCauses": answer.get("likelyCauses", []),
-            "nextSteps": answer.get("nextSteps", []),
-            "cautionNotes": [*answer.get("cautionNotes", []), DIAGNOSTIC_LIMITATION],
-            "diagnosedAt": self._utc_timestamp(),
-            "sourceErrorMessage": failure_message,
-            "outdated": False,
-        }
-
-        if isinstance(scenario.get("aiDiagnosis"), dict):
-            scenario["previousAIDiagnosis"] = scenario.get("aiDiagnosis")
-        scenario["aiDiagnosis"] = diagnosis_record
-        self.update_scenario(scenario)
-
+        lock = getattr(self, "_db_lock", None)
+        if lock is not None:
+            with lock:
+                _apply_diagnosis()
+        else:
+            _apply_diagnosis()
         return diagnosis_record
 
 

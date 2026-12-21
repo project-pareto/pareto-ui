@@ -15,7 +15,8 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
     handleCheckOverride,
     handleInputOverrideValue,
     setNewInfrastructureOverrideRow,
-    addNewRow
+    addNewRow,
+    disabled = false,
   } = props
   
     const styles: any ={
@@ -323,6 +324,7 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
                     <FormControl sx={{ width: "100%" }} size="small">
                     <InputLabel id="">CAPEX Type</InputLabel>
                     <Select
+                      disabled={disabled}
                       labelId=""
                       id="rowname"
                       name={`rowname`}
@@ -347,7 +349,7 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
                     <FormControl sx={{ width: "100%" }} size="small">
                     <InputLabel id="">Origin</InputLabel>
                     <Select
-                      disabled={rowName===""}
+                      disabled={disabled || rowName===""}
                       labelId=""
                       id="location"
                       name={`location`}
@@ -369,7 +371,7 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
                     <FormControl sx={{ width: "100%" }} size="small">
                     <InputLabel id="">Destination</InputLabel>
                     <Select
-                      disabled={location===""}
+                      disabled={disabled || location===""}
                       labelId=""
                       id="destination"
                       name={`destination`}
@@ -393,6 +395,7 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
                     <FormControl sx={{ width: "100%" }} size="small">
                     <InputLabel id="">Technology</InputLabel>
                     <Select
+                      disabled={disabled}
                       labelId=""
                       id="technology"
                       name={`technology`}
@@ -419,7 +422,7 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
                     <FormControl sx={{ width: "100%" }} size="small">
                     <InputLabel id="">Capacity</InputLabel>
                     <Select
-                      disabled={rowName==="" || (rowName==="Treatment Facility" && technology==="")}
+                      disabled={disabled || rowName==="" || (rowName==="Treatment Facility" && technology==="")}
                       labelId=""
                       id="capacity"
                       name={`capacity`}
@@ -448,6 +451,7 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
                 style={styles.other}>
                   <Checkbox
                       checked={overrideChecked}
+                      disabled={disabled}
                   />
               </TableCell>
               <TableCell 
@@ -455,10 +459,10 @@ export default function NewBinaryVariableRow(props: NewOverrideRowProps): JSX.El
                 style={styles.other}
                 >
                     <span style={{overflowX: 'auto', width:'100%'}}>
-                    <IconButton color="success" disabled={checkForCompletion()} onClick={handleAddRow}>
+                    <IconButton color="success" disabled={disabled || checkForCompletion()} onClick={() => !disabled && handleAddRow()}>
                         <CheckCircleIcon />
                     </IconButton>
-                    <IconButton color="error" onClick={() => setNewInfrastructureOverrideRow(false)}>
+                    <IconButton color="error" disabled={disabled} onClick={() => setNewInfrastructureOverrideRow(false)}>
                         <CancelIcon/>
                     </IconButton>
                     </span>

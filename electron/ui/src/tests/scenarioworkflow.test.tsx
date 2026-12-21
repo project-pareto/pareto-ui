@@ -8,7 +8,10 @@ jest.mock('../AppContext', () => ({useApp: () => ({port: 50011})}));
 const mockSaved = jest.fn();
 jest.mock('../context/ScenarioContext', () => ({useScenario: () => ({acceptSavedScenario: mockSaved, inputFocus: null})}));
 jest.mock('../components/AIPromptDialog/AIPromptDialog', () => () => null);
-jest.mock('../context/AIPromptContext', () => ({useAIPrompt: () => ({isAvailable: false})}));
+jest.mock('../context/AIPromptContext', () => ({
+  useAIPrompt: () => ({isAvailable: false}),
+  useOptionalAIPrompt: () => ({isAvailable: false}),
+}));
 
 const originalFetch = global.fetch;
 let consoleError: jest.SpyInstance;

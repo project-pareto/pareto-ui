@@ -1,12 +1,25 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useApp } from '../../AppContext';
 import { useAIPrompt } from '../../context/AIPromptContext';
 import { AISettings, updateAISettings } from '../../services/ai-settings.service';
 
+const PROVIDER_PRESETS = [
+  { id: 'cborg', label: 'CBORG (LBL)', base_url: 'https://api.cborg.lbl.gov', model: 'cborg-coder-max' },
+  { id: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4.1' },
+  { id: 'anthropic', label: 'Anthropic (Claude)', base_url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
+  { id: 'google', label: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro' },
+  { id: 'openrouter', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', model: 'openrouter/auto' },
+] as const;
+
+const detectProvider = (url: string): string => {
+  const normalized = url.trim().replace(/\/+$/, '');
+  return PROVIDER_PRESETS.find(preset => preset.base_url === normalized)?.id ?? 'custom';
+};
+
 export default function AISettingsDialog({onClose}: {onClose: () => void}) {
   const {port} = useApp();
-  const {setAvailability} = useAIPrompt();
+  const {setAvailability, setAIEnabled} = useAIPrompt();
   const [settings, setSettings] = useState<AISettings | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -40,6 +53,7 @@ export default function AISettingsDialog({onClose}: {onClose: () => void}) {
     try {
       const next = await updateAISettings(port, 'save', {api_key: apiKey, base_url: baseUrl, model, remember});
       apply(next);
+      if (next.available) setAIEnabled(true);
       setMessage(next.remembered ? 'AI settings saved on this device.' : 'AI settings applied for this session.');
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Unable to save AI settings.');
@@ -57,6 +71,23 @@ export default function AISettingsDialog({onClose}: {onClose: () => void}) {
   };
 
   const keyRequired = settings?.source !== 'user' || baseUrl.trim().replace(/\/+$/, '') !== settings.base_url;
+  const providerId = detectProvider(baseUrl);
+  const handleProviderChange = (nextProvider: string) => {
+    if (nextProvider === 'custom') {
+      if (detectProvider(baseUrl) !== 'custom') {
+        setApiKey('');
+        setBaseUrl('');
+      }
+      return;
+    }
+    const preset = PROVIDER_PRESETS.find(item => item.id === nextProvider);
+    if (!preset) return;
+    if (preset.base_url !== baseUrl.trim().replace(/\/+$/, '')) {
+      setApiKey('');
+    }
+    setBaseUrl(preset.base_url);
+    setModel(preset.model);
+  };
   return <Dialog open onClose={busy && settings !== null ? undefined : onClose} fullWidth maxWidth="sm" aria-labelledby="ai-settings-title">
     <DialogTitle id="ai-settings-title">Settings · AI connection</DialogTitle>
     <DialogContent>
@@ -69,11 +100,21 @@ export default function AISettingsDialog({onClose}: {onClose: () => void}) {
           {settings.source === 'environment' ? 'Currently using environment settings.'
             : settings.source === 'user' ? 'Currently using your AI settings.' : 'AI is not configured. AI actions are hidden.'}
         </Typography>}
+        <TextField select label="Provider" value={providerId} onChange={event => handleProviderChange(event.target.value)} disabled={busy}
+          helperText="Choose a provider to fill its official endpoint and default model, or edit the fields below.">
+          {PROVIDER_PRESETS.map(preset => (
+            <MenuItem key={preset.id} value={preset.id}>{preset.label}</MenuItem>
+          ))}
+          <MenuItem value="custom">Custom OpenAI-compatible endpoint</MenuItem>
+        </TextField>
         <TextField label="API base URL" value={baseUrl} onChange={event => setBaseUrl(event.target.value)} disabled={busy}
-          helperText="Use the base URL from your provider, including /v1 if required." />
+          helperText={settings !== null && providerId === 'custom'
+            ? 'Only enter your API key for endpoints you trust. Include /v1 if required.'
+            : 'Use the base URL from your provider, including /v1 if required.'} />
         <TextField label="Model" value={model} onChange={event => setModel(event.target.value)} disabled={busy}
           helperText="Enter the exact model identifier provided by your AI service." />
         <TextField label="API key" type="password" autoComplete="off" value={apiKey} onChange={event => setApiKey(event.target.value)} disabled={busy}
+          inputProps={{ spellCheck: false, autoCorrect: 'off', autoCapitalize: 'off' }}
           helperText={keyRequired ? 'Enter a key for this endpoint.' : 'Leave blank to keep your current key.'} />
         <FormControlLabel control={<Checkbox checked={remember} onChange={event => setRemember(event.target.checked)} disabled={busy || !settings?.can_remember} />}
           label="Remember on this device" />
@@ -81,7 +122,7 @@ export default function AISettingsDialog({onClose}: {onClose: () => void}) {
           {settings?.can_remember ? 'Remembered keys are protected by your operating system. Keys are never included in scenario exports.'
             : 'Settings are available for this session. Remembering keys requires protected storage in the desktop app.'}
         </Typography>
-        <Typography variant="caption" color="text.secondary">Using AI features sends scenario information to the configured provider. Saving settings does not send an AI request.</Typography>
+        <Typography variant="caption" color="text.secondary">Using AI features sends scenario information to the configured provider. For extra safety, use a dedicated API key with a spending limit. Saving settings does not send an AI request.</Typography>
       </Stack>
     </DialogContent>
     <DialogActions sx={{px: 3, pb: 2}}>

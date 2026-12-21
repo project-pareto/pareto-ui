@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ChangeEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Box, Button, TextField, IconButton, MenuItem, Typography, Stack, Tooltip, Table, TableBody, TableCell, TableHead, TableRow } from '@mui/material';
 import type {SxProps, Theme} from '@mui/material';
 import { InputAdornment, InputLabel, Select, FormControl } from '@mui/material';
@@ -28,17 +28,20 @@ interface NameFieldProps {
     nodeData?: MapEditorNode;
     styles: Record<string, SxProps<Theme>>;
     nameIsNotUnique: boolean;
+    disabled?: boolean;
 }
 
 interface CoordinatesInputProps {
     coordinates: CoordinateTuple;
     onChange: (key: string, val: CoordinateTuple) => void;
+    disabled?: boolean;
 }
 
 type FlowDirection = "down" | "up" | "bidirectional";
 
 interface MapEditorProps {
     isExpanded?: boolean;
+    disabled?: boolean;
     PipelineDiameterValues?: {
         PipelineDiameters?: Array<string | number>;
         VALUE?: Array<string | number>;
@@ -46,7 +49,7 @@ interface MapEditorProps {
     TreatmentCapacityIncrements?: ParameterTable
 }
 
-export default function MapEditor({ isExpanded = false, PipelineDiameterValues, TreatmentCapacityIncrements }: MapEditorProps) {
+export default function MapEditor({ isExpanded = false, disabled = false, PipelineDiameterValues, TreatmentCapacityIncrements }: MapEditorProps) {
     const {
         saveNodeChanges,
         setShowNetworkNode,
@@ -77,11 +80,24 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     const [editingSegmentLengthIdx, setEditingSegmentLengthIdx] = useState<number | null>(null);
     const [showDeleteWarning, setShowDeleteWarning] = useState<boolean>(false);
     const [showFileUpload, setShowFileUpload] = useState<boolean>(false);
+    const uploadingMapRef = useRef<boolean>(false);
     const { node: nodeData, idx: nodeIdx } = (selectedNode as SelectedNodeState | null) || {};
 
     useEffect(() => {
         setEditingName(creatingNewNode);
     }, [creatingNewNode])
+
+    useEffect(() => {
+        if (disabled) {
+            if (!uploadingMapRef.current) {
+                setShowFileUpload(false);
+            }
+            setEditingName(false);
+            setShowDeleteWarning(false);
+            setSelectingPipelineConnectionFromMap(false);
+            setPipelineConnectionSelectionIndex(null);
+        }
+    }, [disabled, setSelectingPipelineConnectionFromMap, setPipelineConnectionSelectionIndex]);
     
     const { 
         nodeType
@@ -134,6 +150,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     }
 
     const handleChange = (key: string, val: unknown) => {
+        if (disabled) return;
         setSelectedNode((data: SelectedNodeState | null) => {
             if (!data) return data;
             const prev = { ...data.node } as MapEditorNode;
@@ -156,7 +173,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     }
 
     const handleSave = (): void => {
-        if (!nodeData || disableSave(nodeData)) return;
+        if (disabled || !nodeData || disableSave(nodeData)) return;
         saveNodeChanges(getNodeForSave(nodeData));
     };
 
@@ -170,6 +187,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     };
 
     const handleUpdateConnection = (name: string, idx?: number | ""): void => {
+        if (disabled) return;
         setSelectingPipelineConnectionFromMap(false);
         setPipelineConnectionSelectionIndex(null);
         // Update pipeline connection
@@ -206,6 +224,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     };
 
     const handleRemoveConnection = (idx: number): void => {
+        if (disabled) return;
         setSelectingPipelineConnectionFromMap(false);
         setPipelineConnectionSelectionIndex(null);
         setSelectedNode((data: SelectedNodeState | null) => {
@@ -254,6 +273,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     };
 
     const handleUpdateSegmentLength = (segmentIdx: number, value: string): void => {
+        if (disabled) return;
         const parsed = Number(value);
         if (value !== "" && (Number.isNaN(parsed) || parsed < 0)) return;
 
@@ -275,6 +295,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     };
 
     const handleResetSegmentLength = (segmentIdx: number): void => {
+        if (disabled) return;
         setSelectedNode((data: SelectedNodeState | null) => {
             if (!data) return data;
             const prevNode = { ...data.node } as MapEditorNode;
@@ -297,6 +318,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     };
 
     const handleDelete = (): void => {
+        if (disabled) return;
         setSelectingPipelineConnectionFromMap(false);
         setPipelineConnectionSelectionIndex(null);
         setShowDeleteWarning(false);
@@ -309,13 +331,14 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
         handleChange,
         nodeData,
         styles,
-        nameIsNotUnique
+        nameIsNotUnique,
+        disabled,
     }
 
     const disableSave = (n?: MapEditorNode): boolean => {
         // Return true for conditions where we want to disable the ability to save
         let disable = false;
-        if (!n?.name || nameIsNotUnique) return true;
+        if (disabled || !n?.name || nameIsNotUnique) return true;
         if (isNode) {
             // Ensure we have valid coordinates
             if (!n?.coordinates || n.coordinates.length !== 2) return true;
@@ -355,6 +378,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     };
 
     const handleUpdatePipelineDiameter = (value: string): void => {
+        if (disabled) return;
         setSelectedNode((data: SelectedNodeState | null) => {
             if (!data) return data;
             const prevNode = { ...data.node } as MapEditorNode;
@@ -374,6 +398,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
         fieldKey: string,
         fieldType: string = "number"
     ): void => {
+        if (disabled) return;
         const value = event?.target?.value;
         if (fieldType === "number" && Number.isNaN(Number(value))) return;
 
@@ -466,6 +491,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
     };
 
     const handleCycleFlowDirection = (idx: number): void => {
+        if (disabled) return;
         setSelectedNode((data: SelectedNodeState | null) => {
             if (!data) return data;
             const prevNode = { ...data.node } as MapEditorNode;
@@ -524,10 +550,11 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
         return Number(value).toFixed(3);
     };
 
-    useKeyDown("Enter", handleSave, undefined, undefined, undefined, true);
+    const editorContainerRef = useRef<HTMLDivElement | null>(null);
+    useKeyDown("Enter", handleSave, undefined, undefined, undefined, true, editorContainerRef);
 
     return (
-        <Box sx={{ padding: 2, borderTop: '1px solid #ccc' }}>
+        <Box ref={editorContainerRef} sx={{ padding: 2, borderTop: '1px solid #ccc' }}>
         <Box sx={{ borderBottom: '1px solid #d9dde3', pb: 0.5, mb: 1 }}>
             <Typography variant="h6">
                 Map Editor
@@ -545,6 +572,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                         fullWidth
                         sx={{ mt: 1, mb: 1 }}
                         select
+                        disabled={disabled}
                         value={nodeType}
                         onChange={(e) => handleChange('nodeType', e.target.value)}
                         >
@@ -564,6 +592,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                     <CoordinatesInput 
                         coordinates={getCoordinates(nodeData)}
                         onChange={handleChange}
+                        disabled={disabled}
                     />
                     {
                         additionalFields?.map((additionalField) => (
@@ -572,6 +601,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                     key={additionalField.key}
                                     label={additionalField?.displayName}
                                     size='small'
+                                    disabled={disabled}
                                     value={nodeData[additionalField.key] ?? ''}
                                     onChange={(e) => handleUpdateAdditionalField(e, additionalField.key)}
                                     type="number"
@@ -589,6 +619,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                 <Tooltip title={additionalField.tip || ""} key={additionalField.key} placement="right">
                                     <FormControl
                                         size="small"
+                                        disabled={disabled}
                                         sx={{marginBottom: 2}}
                                     >
                                         <InputLabel>{additionalField?.displayName}</InputLabel>
@@ -608,6 +639,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                     key={additionalField.key}
                                     size="small"
                                     fullWidth
+                                    disabled={disabled}
                                     sx={{ marginBottom: 2 }}
                                 >
                                     <InputLabel>{additionalField?.displayName}</InputLabel>
@@ -629,6 +661,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                     key={additionalField.key}
                                     size="small"
                                     fullWidth
+                                    disabled={disabled}
                                     sx={{ marginBottom: 2 }}
                                 >
                                     <InputLabel>{additionalField?.displayName}</InputLabel>
@@ -655,7 +688,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
             ) : ( // This is a pipeline
                 <Stack>
                     <Stack justifyContent={'space-between'} direction={'column'} style={styles.pipelineTopStack}>
-                        <FormControl size="small" fullWidth sx={{ marginBottom: 2 }}>
+                        <FormControl size="small" fullWidth disabled={disabled} sx={{ marginBottom: 2 }}>
                             <InputLabel>{`Pipeline Diameter (${units?.diameter || "in"})`}</InputLabel>
                             <Select
                                 value={getSelectedPipelineDiameter(nodeData?.diameter)}
@@ -706,6 +739,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                                             size='small'
                                                             fullWidth
                                                             select
+                                                            disabled={disabled}
                                                             value={connectionIssue === "Please select a valid node." ? '' : name}
                                                             error={Boolean(connectionIssue)}
                                                             onChange={(e) => handleUpdateConnection(e.target.value, idx)}
@@ -744,14 +778,14 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                                                 setPipelineConnectionSelectionIndex(idx);
                                                             }}
                                                             size="small"
-                                                            disabled={connectionOptions.length === 0}
+                                                            disabled={disabled || connectionOptions.length === 0}
                                                             color={selectingPipelineConnectionFromMap && pipelineConnectionSelectionIndex === idx ? "primary" : "default"}
                                                         >
                                                             <AddLocationAltIcon />
                                                         </IconButton>
                                                     </Tooltip>
                                                     <Tooltip title="remove node from pipeline" placement="left">
-                                                        <IconButton onClick={() => handleRemoveConnection(idx)} size="small">
+                                                        <IconButton disabled={disabled} onClick={() => handleRemoveConnection(idx)} size="small">
                                                             <DeleteOutlineIcon />
                                                         </IconButton>
                                                     </Tooltip>
@@ -770,7 +804,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                                                 <IconButton
                                                                     size="small"
                                                                     color="primary"
-                                                                    disabled={!canToggleFlow}
+                                                                    disabled={disabled || !canToggleFlow}
                                                                     onClick={() => handleCycleFlowDirection(idx)}
                                                                     aria-label={`Cycle flow direction between ${name || 'node'} and ${nextNode?.name || 'node'}`}
                                                                 >
@@ -783,6 +817,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                                         <TextField
                                                             size="small"
                                                             type="number"
+                                                            disabled={disabled}
                                                             value={getSegmentLengthDisplayValue(idx)}
                                                             onChange={(e) => handleUpdateSegmentLength(idx, e.target.value)}
                                                             onFocus={() => setEditingSegmentLengthIdx(idx)}
@@ -792,7 +827,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                                                     </TableCell>
                                                     <TableCell sx={{ py: 0.75, textAlign: "right" }}>
                                                         <Tooltip title="reset length to auto-calculated distance" placement="left">
-                                                            <IconButton onClick={() => handleResetSegmentLength(idx)} size="small">
+                                                            <IconButton disabled={disabled} onClick={() => handleResetSegmentLength(idx)} size="small">
                                                                 <RefreshIcon />
                                                             </IconButton>
                                                         </Tooltip>
@@ -818,7 +853,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                         startIcon={<AddCircleIcon/>}
                         onClick={() => handleUpdateConnection("", "")}
                         variant='contained'
-                        disabled={getPipelineConnectionOptions(null).length === 0}
+                        disabled={disabled || getPipelineConnectionOptions(null).length === 0}
                         sx={{ marginBottom: 1, width: "100%", maxWidth: "300px", alignSelf: "center" }}
                     >
                         Add Connection
@@ -826,6 +861,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                     <Button
                         startIcon={<AddLocationAltIcon />}
                         onClick={() => {
+                            if (disabled) return;
                             if (selectingPipelineConnectionFromMap && pipelineConnectionSelectionIndex === null) {
                                 setSelectingPipelineConnectionFromMap(false);
                             } else {
@@ -834,7 +870,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                             setPipelineConnectionSelectionIndex(null);
                         }}
                         variant={selectingPipelineConnectionFromMap && pipelineConnectionSelectionIndex === null ? 'contained' : 'outlined'}
-                        disabled={getPipelineConnectionOptions(null).length === 0}
+                        disabled={disabled || getPipelineConnectionOptions(null).length === 0}
                         sx={{ marginBottom: 1, width: "100%", maxWidth: "300px", alignSelf: "center" }}
                     >
                         Select from map
@@ -853,7 +889,7 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                 <Button variant="outlined" onClick={handleClose} sx={isExpanded ? { minWidth: 96 } : undefined}>
                     Close
                 </Button>
-                <Button variant="outlined" color='error' onClick={() => setShowDeleteWarning(true)} sx={isExpanded ? { minWidth: 96 } : undefined}>
+                <Button variant="outlined" color='error' disabled={disabled} onClick={() => setShowDeleteWarning(true)} sx={isExpanded ? { minWidth: 96 } : undefined}>
                     Delete
                 </Button>
                 <Button
@@ -869,9 +905,9 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
         ) : 
         
             <Stack direction='column' spacing={1}>
-                <Button variant="contained" onClick={handleClickUploadAnotherMap}>Upload Another Map</Button>
-                <Button variant="contained" onClick={addNode}>Add Node</Button>
-                <Button variant="contained" onClick={addPipeline}>Add Pipeline</Button>
+                <Button variant="contained" disabled={disabled} onClick={handleClickUploadAnotherMap}>Upload Another Map</Button>
+                <Button variant="contained" disabled={disabled} onClick={addNode}>Add Node</Button>
+                <Button variant="contained" disabled={disabled} onClick={addPipeline}>Add Pipeline</Button>
             </Stack>
         }
         <PopupModal
@@ -894,7 +930,15 @@ export default function MapEditor({ isExpanded = false, PipelineDiameterValues, 
                 <FileUploadModal
                     title="Upload Map"
                     setShowFileModal={setShowFileUpload}
-                    handleFileUpload={handleFileUpload}
+                    handleFileUpload={async (file, defaultNodeType) => {
+                        if (disabled || uploadingMapRef.current) return;
+                        uploadingMapRef.current = true;
+                        try {
+                            await handleFileUpload(file, defaultNodeType);
+                        } finally {
+                            uploadingMapRef.current = false;
+                        }
+                    }}
                     fileTypes={["kmz", "kml", "zip"]}
                     showNameInput={false}
                     showSampleFiles={false}
@@ -913,16 +957,18 @@ function NameField(props: NameFieldProps) {
         handleChange,
         nodeData,
         styles,
-        nameIsNotUnique
+        nameIsNotUnique,
+        disabled = false,
     } = props;
 
+    const nameFieldContainerRef = useRef<HTMLDivElement | null>(null);
     useKeyDown("Enter", () => {
         if (editingName) {
             setEditingName(false);
         }
-    }, undefined, undefined, undefined, true);
+    }, undefined, undefined, undefined, true, nameFieldContainerRef);
     return (
-        <Stack justifyContent="space-between" alignItems="center" direction='row' sx={styles.name}>
+        <Stack ref={nameFieldContainerRef} justifyContent="space-between" alignItems="center" direction='row' sx={styles.name}>
             {
                 editingName ? (
                     <Tooltip title={nameIsNotUnique ? "Name must be unique" : ""}>
@@ -931,6 +977,7 @@ function NameField(props: NameFieldProps) {
                             label="Name"
                             size='small'
                             fullWidth
+                            disabled={disabled}
                             sx={{ mt: 1, mb: 1 }}
                             value={nodeData?.name}
                             error={nameIsNotUnique}
@@ -943,7 +990,7 @@ function NameField(props: NameFieldProps) {
                         <Typography variant="h6">
                             {nodeData?.name}
                         </Typography>
-                        <IconButton onClick={() => setEditingName(true)} size="small">
+                        <IconButton disabled={disabled} onClick={() => !disabled && setEditingName(true)} size="small">
                             <EditIcon />
                         </IconButton>
                     </>
@@ -953,7 +1000,7 @@ function NameField(props: NameFieldProps) {
     )
 }
 
-function CoordinatesInput({ coordinates, onChange }: CoordinatesInputProps) {
+function CoordinatesInput({ coordinates, onChange, disabled = false }: CoordinatesInputProps) {
   // coordinates: [lat, long]
 
     const handleLatChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -971,6 +1018,7 @@ function CoordinatesInput({ coordinates, onChange }: CoordinatesInputProps) {
       <TextField
         label="Latitude"
         size='small'
+        disabled={disabled}
         value={coordinates[0] ?? ''}
         onChange={handleLatChange}
         type="number"
@@ -980,6 +1028,7 @@ function CoordinatesInput({ coordinates, onChange }: CoordinatesInputProps) {
       <TextField
         label="Longitude"
         size='small'
+        disabled={disabled}
         value={coordinates[1] ?? ''}
         onChange={handleLongChange}
         type="number"

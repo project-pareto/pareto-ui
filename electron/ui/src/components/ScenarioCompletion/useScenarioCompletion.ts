@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {useApp} from '../../AppContext';
 import {useScenario} from '../../context/ScenarioContext';
+import {useOptionalAIPrompt} from '../../context/AIPromptContext';
 import {ApiClientError} from '../../services/apiClient';
 import {
   advanceToOptimizationSetup,
@@ -11,6 +12,7 @@ import {
   validateScenario,
 } from '../../services/app.service';
 import type {CompletionCellEdit, Scenario, ScenarioValidation, ScenarioValidationResult, ValidationIssue} from '../../types';
+import {buildValidationAIPrompt} from '../../utils/aiThreads';
 import {hasScenarioValidationErrors} from '../ScenarioValidationDialog/ScenarioValidationDialog';
 import {isValidDraftNumber, type InlineCellEditDraft} from '../ScenarioValidationDialog/ValidationIssues';
 
@@ -66,6 +68,7 @@ export function useScenarioCompletion({
     if (saved) acceptSavedScenario(saved);
     return saved ?? null;
   };
+  const {isAvailable: isAIAvailable, isRunning: isAIRunning, openPanel, sendChatMessage} = useOptionalAIPrompt();
   const [readiness, setReadiness] = useState<ScenarioValidationResult | null>(null);
   const [section, setSection] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -321,7 +324,19 @@ export function useScenarioCompletion({
     }
   };
 
-  const handleAskAI = () => {};
+  const handleAskAI = () => {
+    if (!readiness || isAIRunning || busy) return;
+    openPanel?.({
+      scenarioId: scenario.id,
+      revalidateOnApply: true,
+    });
+    const autoPrompt = buildValidationAIPrompt(hasScenarioValidationErrors(readiness), readiness);
+    void sendChatMessage?.(scenario.id, autoPrompt, scenario.data_input, {
+      validationFindings: readiness,
+      revalidateOnApply: true,
+      baseRevision: scenario.input_revision,
+    });
+  };
 
   const handleAdvance = async () => {
     if (busy) return;
@@ -394,8 +409,8 @@ export function useScenarioCompletion({
     port,
     acceptSavedScenario,
     runScenarioSave,
-    isAIAvailable: false,
-    isAIRunning: false,
+    isAIAvailable: Boolean(isAIAvailable),
+    isAIRunning: Boolean(isAIRunning),
     readiness,
     section,
     setSection,

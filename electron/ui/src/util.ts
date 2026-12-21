@@ -853,9 +853,12 @@ export const useKeyDown = (
   shiftKeyCallback,
   controlKeyCallback,
   shiftAndControlKeyCallback,
-  keepDefaultBehavior
+  keepDefaultBehavior,
+  containerRef?,
 ) => {
   const onKeyDown = (event) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (containerRef?.current && !containerRef.current.contains(event.target as Node)) return;
     const wasKeyPressed = event.key === key;
     if (wasKeyPressed) {
       if (!keepDefaultBehavior) event.preventDefault();
@@ -866,7 +869,7 @@ export const useKeyDown = (
         controlKeyCallback();
       } else if (event.shiftKey && shiftKeyCallback) {
         shiftKeyCallback();
-      } else if (singleKeyCallback) {
+      } else if (!event.shiftKey && !event.ctrlKey && !event.metaKey && singleKeyCallback) {
         singleKeyCallback();
       }
     }

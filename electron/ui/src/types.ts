@@ -64,6 +64,8 @@ export type {
 export type {
   AIPromptUpdatedScenario,
   AIPromptResponse,
+  AIChatHistoryEntry,
+  AIChatMessage,
   AIOptimizationDiagnosisStep,
   AIOptimizationDiagnosisResponse,
   ScenarioAIDiagnosis,

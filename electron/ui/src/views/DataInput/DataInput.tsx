@@ -4,18 +4,20 @@ import React from 'react';
 import {useEffect, useState} from 'react';
 import type { DataInputProps, Scenario } from '../../types';
 import type { SelectChangeEvent } from '@mui/material/Select';
-import { Grid, Box, FormControl, MenuItem, Select, Button, Typography } from '@mui/material';
+import { Alert, Grid, Box, FormControl, MenuItem, Select, Button, Stack, Typography } from '@mui/material';
 import CustomChart from '../../components/CustomChart/CustomChart'
 import FilterDropdown from '../../components/FilterDropdown/FilterDropdown';
 import ErrorBar from '../../components/ErrorBar/ErrorBar'
 import InputSummary from '../../components/InputSummary/InputSummary'
 import NetworkDiagram from '../../components/NetworkDiagram/NetworkDiagram';
 import DataTable from '../../components/DataTable/DataTable';
+import AIStagedBanner from '../../components/AISidePanel/AIStagedBanner';
 import {useScenario} from '../../context/ScenarioContext';
 import ForecastFill from '../../components/ScenarioCompletion/ForecastFill';
+import UndoIcon from '@mui/icons-material/Undo';
 
 export default function DataInput(props: DataInputProps) {
-  const {inputFocus, isSaving} = useScenario();
+  const {inputFocus, isSaving, saveError} = useScenario();
   const { 
     updateScenario,
     category,
@@ -38,6 +40,12 @@ export default function DataInput(props: DataInputProps) {
   const [ rowFilterSet, setRowFilterSet ] = useState<Record<string, {amt:number,checked:boolean}>>({})
   const [ plotCategory, setPlotCategory ] = useState<string>("CompletionsDemand")
   const [ showError, setShowError ] = useState<boolean>(false)
+  const isLocalStagedEditRef = React.useRef<boolean>(false)
+  const prevTableLayoutRef = React.useRef<string>("")
+  const cleanScenarioRef = React.useRef<Scenario>(JSON.parse(JSON.stringify(incomingScenario)))
+  const [ isStagingEditLatched, setIsStagingEditLatched ] = useState<boolean>(false)
+  const latchedCellsRef = React.useRef<Set<string>>(new Set())
+  const [ showChangedRowsOnly, setShowChangedRowsOnly ] = useState<boolean>(false)
   const isAllColumnsSelected = columnNodesMapping.length > 0 && filteredColumnNodes.length === columnNodesMapping.length;
   const isAllRowsSelected = rowNodesMapping.length > 0 && filteredRowNodes.length === rowNodesMapping.length;
   const plotCategoryDictionary  = {
@@ -53,6 +61,23 @@ export default function DataInput(props: DataInputProps) {
     */
     try {
       if (category !== "Plots" && category !== "Network Diagram" && category !== "Input Summary") {
+        const activeParams = incomingScenario.data_input.df_parameters;
+        const activeTable = getParameterTable(activeParams, category) || {};
+        const colKeys = Object.keys(activeTable);
+        const firstColRows = colKeys.length > 0 && Array.isArray(activeTable[colKeys[0]]) ? activeTable[colKeys[0]] : [];
+        const layoutSignature = `${incomingScenario?.id ?? ''}::${category}::${colKeys.join('|')}::${firstColRows.join('|')}`;
+
+        if (isLocalStagedEditRef.current && layoutSignature === prevTableLayoutRef.current) {
+          isLocalStagedEditRef.current = false;
+          setScenario({...incomingScenario});
+          if (!edited && !props.aiDiff?.hasStagedChanges) {
+            cleanScenarioRef.current = JSON.parse(JSON.stringify(incomingScenario));
+          }
+          return;
+        }
+        isLocalStagedEditRef.current = false;
+        prevTableLayoutRef.current = layoutSignature;
+
         let tempEditDict = {}
         let tempColumnNodes = {}
         let tempColumnNodesMapping = []
@@ -64,11 +89,11 @@ export default function DataInput(props: DataInputProps) {
 
         // determine unique row and column keys for row and column filter sets
         let grabbedRowList = false
-        for(let colKey of Object.keys(getParameterTable(scenario.data_input.df_parameters, category))) {
+        for(let colKey of Object.keys(getParameterTable(activeParams, category) || {})) {
 
           // first key:value pair contains all the row names
           if (!grabbedRowList) {
-            let tempRowList = getParameterTable(scenario.data_input.df_parameters, category)[colKey]
+            let tempRowList = getParameterTable(activeParams, category)[colKey]
             for (let rowKey of tempRowList) {
               if(Object.keys(tempRowFilterSet).includes(`${rowKey}`)) tempRowFilterSet[rowKey].amt = tempRowFilterSet[rowKey].amt + 1
               else tempRowFilterSet[rowKey] = {amt: 1, checked: true}
@@ -80,7 +105,7 @@ export default function DataInput(props: DataInputProps) {
         }
         
         // determing mappings between index/values and rows+columns
-        Object.entries(getParameterTable(scenario.data_input.df_parameters, category)).map( ([key, value], ind) => {
+        Object.entries(getParameterTable(activeParams, category) || {}).map( ([key, value], ind) => {
           if (ind === 0) {
             // tempRowNodesMapping = value
             value.map ((v,i) => {
@@ -92,7 +117,7 @@ export default function DataInput(props: DataInputProps) {
             tempColumnNodesMapping.push(`${ind}::${key}`)
             tempColumnNodes[`${ind}::${key}`] = true
           }
-          getParameterTable(scenario.data_input.df_parameters, category)[key].map( (value, index) => {
+          getParameterTable(activeParams, category)[key].map( (value, index) => {
             tempEditDict[`${ind}:${index}`] = false
             return 1
           })
@@ -112,8 +137,15 @@ export default function DataInput(props: DataInputProps) {
       console.error('unable to set edit dictionary: ',e)
     }
     setScenario({...incomingScenario})
+    if (!edited) {
+      cleanScenarioRef.current = JSON.parse(JSON.stringify(incomingScenario));
+    }
     
-  }, [category, props.scenario, scenario.data_input.df_parameters]);
+  }, [category, incomingScenario]);
+
+  useEffect(() => {
+    isLocalStagedEditRef.current = false;
+  });
 
   
   const handlePlotCategoryChange = (event: SelectChangeEvent<string>) =>{
@@ -124,6 +156,7 @@ export default function DataInput(props: DataInputProps) {
     //api call to save changes on backend
     const saved = await handleUpdateExcel(scenario.id, category, getParameterTable(scenario.data_input.df_parameters, category));
     if (saved === false) return;
+    cleanScenarioRef.current = JSON.parse(JSON.stringify(scenario));
     handleEditInput(false)
     let tempEditDict = {}
     Object.entries(getParameterTable(scenario.data_input.df_parameters, category)).map( ([key, value], ind) => {
@@ -135,6 +168,34 @@ export default function DataInput(props: DataInputProps) {
     })
     setEditDict(tempEditDict)
    }
+
+  const handleRevertChanges = () => {
+    const restored = JSON.parse(JSON.stringify(cleanScenarioRef.current)) as Scenario;
+    if (
+      !hasAnyAIStaged &&
+      incomingScenario?.data_input?.df_parameters?.[category] &&
+      restored.data_input?.df_parameters?.[category]
+    ) {
+      incomingScenario.data_input.df_parameters[category] = JSON.parse(
+        JSON.stringify(restored.data_input.df_parameters[category]),
+      );
+    }
+    const tempEditDict: Record<string, boolean> = {};
+    Object.entries(getParameterTable(restored.data_input.df_parameters, category) || {}).forEach(
+      ([_key, value], ind) => {
+        if (Array.isArray(value)) {
+          value.forEach((_v, index) => {
+            tempEditDict[`${ind}:${index}`] = false;
+          });
+        }
+      },
+    );
+    setIsStagingEditLatched(false);
+    setEditDict(tempEditDict);
+    setScenario(restored);
+    handleEditInput(false);
+    props.onDiscardManualEdits?.();
+  };
 
    const handleColumnFilter = (col) => {
     var tempCols
@@ -254,6 +315,64 @@ const handleRowFilter = (row) => {
     }
 }
 
+  const activeTableAIDiff = props.aiDiff?.changedTables?.[category];
+  const hasAnyAIStaged = Boolean(props.aiDiff?.hasStagedChanges);
+
+  useEffect(() => {
+    const openKeys = Object.entries(editDict)
+      .filter(([, open]) => Boolean(open))
+      .map(([key]) => key);
+    if (openKeys.length > 0 && hasAnyAIStaged) {
+      openKeys.forEach(key => latchedCellsRef.current.add(key));
+      setIsStagingEditLatched(true);
+    } else if (
+      openKeys.length === 0 ||
+      (!hasAnyAIStaged && openKeys.some(key => !latchedCellsRef.current.has(key)))
+    ) {
+      latchedCellsRef.current.clear();
+      setIsStagingEditLatched(false);
+    }
+  }, [editDict, hasAnyAIStaged]);
+
+  useEffect(() => {
+    latchedCellsRef.current.clear();
+    setIsStagingEditLatched(false);
+    setShowChangedRowsOnly(false);
+  }, [category]);
+
+  useEffect(() => {
+    if (!activeTableAIDiff?.changedRowCount || activeTableAIDiff.nonTabular) {
+      setShowChangedRowsOnly(false);
+    }
+  }, [activeTableAIDiff?.changedRowCount, activeTableAIDiff?.nonTabular]);
+
+  const changedRowIndexSet = React.useMemo(() => {
+    const indices = new Set<number>();
+    if (!activeTableAIDiff?.changedCells) return indices;
+    Object.keys(activeTableAIDiff.changedCells).forEach(cellKey => {
+      const rowIdx = Number(cellKey.split(':')[0]);
+      if (Number.isInteger(rowIdx) && rowIdx >= 0) {
+        indices.add(rowIdx);
+      }
+    });
+    return indices;
+  }, [activeTableAIDiff]);
+
+  const effectiveRowNodes = React.useMemo(() => {
+    if (!showChangedRowsOnly || !activeTableAIDiff || changedRowIndexSet.size === 0) {
+      return rowNodes;
+    }
+    const next: Record<string, boolean> = {};
+    rowNodesMapping.forEach((mappingKey, idx) => {
+      const baseVisible = Object.keys(rowNodes).length === 0 ? true : Boolean(rowNodes[mappingKey]);
+      const rowHasOpenEditor = Object.entries(editDict).some(
+        ([cellKey, open]) => Boolean(open) && cellKey.startsWith(`${idx}:`),
+      );
+      next[mappingKey] = baseVisible && (changedRowIndexSet.has(idx) || rowHasOpenEditor);
+    });
+    return next;
+  }, [showChangedRowsOnly, activeTableAIDiff, changedRowIndexSet, rowNodes, rowNodesMapping, editDict]);
+
   const renderInputCategory = () => {
     try {
       /*
@@ -298,10 +417,11 @@ const handleRowFilter = (row) => {
           return (
             <Box style={{backgroundColor:'white'}} sx={{m:3, padding:2, boxShadow:3, overflow: "scroll"}}>
               <NetworkDiagram 
+                {...props}
                 scenario={props.scenario}
                 type={"input"}
                 syncScenarioData={syncScenarioData}
-                {...props}
+                disabled={Boolean(edited || isSaving || !!saveError || hasAnyAIStaged || props.isApplyingAI || props.isAIRunning || props.isBusyAI)}
               />
             </Box>
           )
@@ -321,6 +441,7 @@ const handleRowFilter = (row) => {
                 scenario={scenario}
                 handleSetCategory={handleSetCategory} 
                 updateScenario={updateScenario}
+                uploadDisabled={Boolean(edited || isSaving || !!saveError || hasAnyAIStaged || props.isApplyingAI || props.isAIRunning || props.isBusyAI)}
               />
             </Box>
           )
@@ -329,22 +450,82 @@ const handleRowFilter = (row) => {
         else, return table for input category dictionary
       */
       else {
+        const isNonTabularCategory =
+          Boolean(activeTableAIDiff?.nonTabular) ||
+          !getParameterTable(scenario.data_input.df_parameters, category);
         return (
           <Box style={{backgroundColor:'white'}} sx={{m:3, padding:2, boxShadow:3}}>
         {['PadRates', 'CompletionsDemand', 'FlowbackRates', 'ExtWaterSourcingAvailability', 'ReuseMinimum', 'ReuseCapacity', 'DisposalOperatingCapacity'].includes(category) &&
           <ForecastFill key={`${category}-${scenario.input_revision}`} name={category} table={getParameterTable(scenario.data_input.df_parameters, category)}
             periods={scenario.data_input.df_sets.TimePeriods || []} unit={category === 'DisposalOperatingCapacity' ? 'fraction, 0–1' : scenario.data_input.display_units[category] || 'bbl/day'}
-            disabled={edited || isSaving} onSave={async table => (await handleUpdateExcel(scenario.id, category, table)) !== false} />}
+            disabled={edited || isSaving || Boolean(saveError) || hasAnyAIStaged || Boolean(props.isApplyingAI || props.isAIRunning || props.isBusyAI)} onSave={async table => (await handleUpdateExcel(scenario.id, category, table)) !== false} />}
+        {edited && (
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+            <Button
+              size="small"
+              variant="contained"
+              disabled={isSaving || Boolean(props.isBusyAI)}
+              onClick={handleSaveChanges}
+              sx={{ backgroundColor: '#01678f', '&:hover': { backgroundColor: '#015272' } }}
+            >
+              Save Changes
+            </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              color="inherit"
+              disabled={isSaving || Boolean(props.isBusyAI)}
+              startIcon={<UndoIcon fontSize="small" />}
+              onClick={handleRevertChanges}
+            >
+              Revert
+            </Button>
+          </Stack>
+        )}
         <Grid container>
-          <Grid item xs={0.5}>
-            <Box sx={{display: 'flex', justifyContent: 'flex-start', marginLeft:'10px'}}>
-              {edited && <h3><Button style={{color:"#0884b4"}} onClick={handleSaveChanges}><Typography noWrap>Save Changes</Typography></Button></h3> }
-            </Box>
-          </Grid>
+          <Grid item xs={0.5} />
           <Grid item xs={11}>
             <DataTable
               key={category}
+              disabled={Boolean(
+                isSaving ||
+                  saveError ||
+                  isNonTabularCategory ||
+                  props.isApplyingAI ||
+                  props.isAIRunning ||
+                  props.isBusyAI ||
+                  (hasAnyAIStaged && !activeTableAIDiff && !isStagingEditLatched),
+              )}
               validationFocus={inputFocus}
+              aiTableDiff={activeTableAIDiff}
+              onRevertStagedCell={
+                props.onRevertStagedCell
+                  ? (rowIdx, colIdx) => {
+                      isLocalStagedEditRef.current = true;
+                      setEditDict(prev => {
+                        const next = { ...prev };
+                        Object.keys(next).forEach(k => { next[k] = false; });
+                        return next;
+                      });
+                      props.onRevertStagedCell?.(category, rowIdx, colIdx);
+                    }
+                  : undefined
+              }
+              onStagedTableEdit={
+                !isNonTabularCategory && (Boolean(activeTableAIDiff) || isStagingEditLatched) && props.onUpdateStagedTable
+                  ? updatedTable => {
+                      isLocalStagedEditRef.current = true;
+                      props.onUpdateStagedTable?.(category, updatedTable);
+                    }
+                  : undefined
+              }
+              onCellBlur={
+                isStagingEditLatched && !activeTableAIDiff
+                  ? cellKey => {
+                      setEditDict(prev => (prev[cellKey] ? { ...prev, [cellKey]: false } : prev));
+                    }
+                  : undefined
+              }
               section="input"
               editDict={editDict}
               setEditDict={setEditDict}
@@ -354,12 +535,12 @@ const handleRowFilter = (row) => {
               columnNodes={columnNodes}
               filteredColumnNodes={filteredColumnNodes}
               rowNodesMapping={rowNodesMapping}
-              rowNodes={rowNodes}
+              rowNodes={effectiveRowNodes}
               filteredRowNodes={filteredRowNodes}
               setShowError={setShowError}
               category={category}
               handleEditInput={handleEditInput}
-              data={props.scenario.data_input.df_parameters}
+              data={scenario.data_input.df_parameters}
             />
           </Grid>
           <Grid item xs={0.5}>
@@ -394,8 +575,26 @@ const handleRowFilter = (row) => {
       console.error("unable to render input category: ",e)
     }
 }
-  return ( 
-    renderInputCategory()
+
+  return (
+    <>
+      <AIStagedBanner
+        variant="table"
+        aiDiff={props.aiDiff}
+        activeTableAIDiff={activeTableAIDiff}
+        category={category}
+        showChangedRowsOnly={showChangedRowsOnly}
+        onToggleShowChangedRowsOnly={() => setShowChangedRowsOnly(prev => !prev)}
+        onDiscard={props.onDiscardAIStaged}
+        onApply={props.onApplyAIStaged}
+        isApplying={props.isApplyingAI}
+        isAIRunning={props.isAIRunning}
+        isSaving={isSaving}
+        isBusy={props.isBusyAI}
+        edited={edited}
+      />
+      {renderInputCategory()}
+    </>
   );
 
 }

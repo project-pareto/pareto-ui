@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AIPromptProvider, useAIPrompt, AIPromptContextValue } from '../context/AIPromptContext';
 import AIPromptDialog from '../components/AIPromptDialog/AIPromptDialog';
+import AIPromptStatusBar from '../components/AIPromptStatusBar/AIPromptStatusBar';
+import { buildPriorHistory } from '../utils/aiThreads';
 import fixture from './fixtures/scenario-contract.json';
 
 jest.mock('../AppContext', () => ({ useApp: () => ({ port: 50011 }) }));
@@ -184,4 +186,43 @@ test('malformed diagnosis never reports success and an explicit retry can recove
   await act(async () => requests[1].resolve(response(diagnosis)));
   expect(context.status).toBe('success');
   expect(context.diagnosis).toEqual(diagnosis);
+});
+
+test('buildPriorHistory includes follow-up questions asked by the assistant', () => {
+  const history = buildPriorHistory([
+    {
+      id: 'm1',
+      role: 'assistant',
+      status: 'success',
+      content: 'I need a quick clarification before updating those fields:',
+      questions: ['What disposal cost ($/bbl) should I use for K01?'],
+      timestamp: '2026-12-17T00:00:00Z',
+    },
+  ]);
+  expect(history).toEqual([
+    {
+      role: 'assistant',
+      content:
+        'I need a quick clarification before updating those fields:\nQuestions asked:\n1. What disposal cost ($/bbl) should I use for K01?',
+    },
+  ]);
+});
+
+test('closing the AI side panel after completion does not re-open a stale status toast', async () => {
+  render(
+    <AIPromptProvider>
+      <Probe />
+      <AIPromptStatusBar />
+    </AIPromptProvider>,
+  );
+  await waitFor(() => expect(context.isAvailable).toBe(true));
+  act(() => {
+    context.openPanel({ scenarioId: 0 });
+    void context.sendChatMessage(0, 'Fill', mockScenario.data_input);
+  });
+  await act(async () => requests[0].resolve(response(filled)));
+  expect(context.status).toBe('success');
+  expect(screen.queryByText(/AI data update completed/)).not.toBeInTheDocument();
+  act(() => context.closePanel());
+  expect(screen.queryByText(/AI data update completed/)).not.toBeInTheDocument();
 });

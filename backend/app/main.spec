@@ -6,7 +6,10 @@ sys.setrecursionlimit(5000)
 block_cipher = None
 
 
-extra_data = [('GUROBI_RUN.py','.')]
+extra_data = [
+    ('GUROBI_RUN.py', '.'),
+    ('internal/ai/pareto_docs_index.sqlite', 'app/internal/ai'),
+]
 
 a = Analysis(
     ['main.py'],

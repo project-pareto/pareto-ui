@@ -539,7 +539,7 @@ async def generate_report(id: str):
 
 
 @router.post("/request_ai_data_update/{id}")
-async def request_ai_data_update(request: Request, id: int) -> dict:
+def request_ai_data_update(id: int, req: dict = Body(default=None)) -> dict:
     """Prompt AI to fill out data.
     TODO: 
         - In the future, we should add authentication to this endpoint.
@@ -555,18 +555,43 @@ async def request_ai_data_update(request: Request, id: int) -> dict:
     Returns:
         Updated scenario
     """
-    req = await request.json()
+    if not isinstance(req, dict):
+        raise HTTPException(400, detail="Request body must be a JSON object.")
     prompt = req.get("prompt", None)
-    if prompt:
-        updatedScenario = scenario_handler.generate_data_with_ai(id, prompt)
-    else:
-        raise HTTPException(400, detail=f"Please provide a prompt.")
-    return updatedScenario
+    # Optional validation evidence from the UI ("Fix/Review with AI" or the last
+    # validation run); embedded into the prompt for grounding.
+    validation_findings = req.get("validation_findings", None)
+    if validation_findings is not None and not isinstance(validation_findings, (list, dict)):
+        raise HTTPException(400, detail="validation_findings must be a list or object.")
+    conversation_history = req.get("conversation_history", None)
+    if conversation_history is not None:
+        if not isinstance(conversation_history, list) or any(
+            not isinstance(item, dict)
+            or item.get("role") not in ("user", "assistant")
+            or not isinstance(item.get("content"), str)
+            for item in conversation_history
+        ):
+            raise HTTPException(400, detail="conversation_history must be a list of user/assistant message objects.")
+    staged_updates = req.get("staged_updates", None)
+    if staged_updates is not None and not isinstance(staged_updates, dict):
+        raise HTTPException(400, detail="staged_updates must be an object.")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise HTTPException(400, detail="Please provide a prompt.")
+    return scenario_handler.generate_data_with_ai(
+        id,
+        prompt.strip(),
+        validation_findings=validation_findings,
+        conversation_history=conversation_history,
+        staged_updates=staged_updates,
+    )
 
 @router.post("/request_ai_optimization_diagnosis/{id}")
-async def request_ai_optimization_diagnosis(request: Request, id: int) -> dict:
+def request_ai_optimization_diagnosis(id: int, req: dict = Body(default=None)) -> dict:
     """Prompt AI to diagnose a failed optimization run using scenario context."""
-    req = await request.json()
+    if req is None:
+        req = {}
+    if not isinstance(req, dict):
+        raise HTTPException(400, detail="Request body must be a JSON object.")
     error_message = req.get("errorMessage", None)
     if error_message is not None and not isinstance(error_message, str):
         raise HTTPException(400, detail="errorMessage must be a string.")

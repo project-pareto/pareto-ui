@@ -13,9 +13,9 @@ import PopupModal from '../../components/PopupModal/PopupModal';
 import AddIcon from '@mui/icons-material/Add';
 import { advanceToOptimizationSetup, generateExcelFromMap, validateScenario, checkScenarioFeasibility } from '../../services/app.service';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import AIPromptDialog from '../AIPromptDialog/AIPromptDialog';
 import { useAIPrompt } from '../../context/AIPromptContext';
-import ScenarioValidationDialog from '../ScenarioValidationDialog/ScenarioValidationDialog';
+import ScenarioValidationDialog, { hasScenarioValidationErrors } from '../ScenarioValidationDialog/ScenarioValidationDialog';
+import { buildValidationAIPrompt } from '../../utils/aiThreads';
 import {ApiClientError} from '../../services/apiClient';
 import {useWorkbookDownload} from '../../hooks/useWorkbookDownload';
 import ErrorBar from '../ErrorBar/ErrorBar';
@@ -23,7 +23,7 @@ import type {ScenarioValidation} from '../../types';
 
 
 export default function Bottombar(props) {
-    const { isAvailable: isAIAvailable } = useAIPrompt();
+    const { isAvailable: isAIAvailable, isPanelOpen, isRunning: isAIRunning, openPanel, togglePanel, sendChatMessage } = useAIPrompt();
     const {
       scenario,
       backgroundTasks,
@@ -49,7 +49,6 @@ export default function Bottombar(props) {
     const [ newScenarioName, setNewScenarioName ] = useState('')
     const [ showModalError, setShowModalError ] = useState(false)
     const [ modalError, setModalError ] = useState('')
-    const [ openAIPrompt, setOpenAIPrompt ] = useState(false)
     const [ key, setKey ] =  useState(null)
     const [ hasOverride, setHasOverride ] = useState(false)
     const [ openValidationDialog, setOpenValidationDialog ] = useState(false)
@@ -64,6 +63,8 @@ export default function Bottombar(props) {
       setValidationResult(null); setValidationLoading(false); setValidationAdvancing(false); setValidationError(null);
       setOpenValidationDialog(false);
       return () => { validationVersion.current += 1; };
+      // Clearing on scenario/revision changes keeps stale AI findings from a
+      // previous revision out of the next fill request.
     }, [id, scenario?.input_revision, inputDataEdited]);
     useEffect(() => {
       if (!props.saving || validationAdvancingRef.current) return;
@@ -74,8 +75,28 @@ export default function Bottombar(props) {
     const handleOpenSaveModal = () => setOpenSaveModal(true);
     const handleCloseSaveModal = () => setOpenSaveModal(false);
     const handleCloseRerunModal = () => setOpenRerunModal(false);
-    const handleOpenAIPrompt = () => setOpenAIPrompt(true);
-    const handleCloseAIPrompt = () => setOpenAIPrompt(false);
+    const handleToggleAIPanel = () => {
+      togglePanel?.({
+        scenarioId: id,
+      });
+    };
+    // "Fix/Review with AI" in the validation dialog: close the validation modal,
+    // open the docked AI side window, and immediately run the AI request.
+    const handleFixValidationWithAI = (result: ScenarioValidation) => {
+      if (isAIRunning) return;
+      setOpenValidationDialog(false);
+      openPanel?.({
+        scenarioId: id,
+        revalidateOnApply: true,
+      });
+      if (id === undefined || id === null) return;
+      const autoPrompt = buildValidationAIPrompt(hasScenarioValidationErrors(result), result);
+      void sendChatMessage?.(id, autoPrompt, scenario?.data_input, {
+        validationFindings: result,
+        revalidateOnApply: true,
+        baseRevision: scenario?.input_revision,
+      });
+    };
     const handleCloseValidationDialog = () => setOpenValidationDialog(false);
 
 
@@ -241,14 +262,26 @@ export default function Bottombar(props) {
 
       const validateScenarioButton = <Button
                                 sx={styles.unfilled}
-                                onClick={() => handleValidateScenario()}
-                                disabled={props.saving || inputDataEdited || backgroundTasks?.some(t => String(t) === String(id))}
+                                onClick={() => props.onRequestValidation ? props.onRequestValidation() : handleValidateScenario()}
+                                disabled={props.saving || inputDataEdited || props.hasStagedAI || backgroundTasks?.some(t => String(t) === String(id))}
                                 variant="outlined"
                                 size="large"
                                 startIcon={<FactCheckIcon /> }
                               >
                                 Validate Scenario
                               </Button>
+
+      const aiAssistantButton = isAIAvailable ? (
+        <Button
+          sx={isPanelOpen ? styles.filled : styles.unfilled}
+          onClick={handleToggleAIPanel}
+          variant={isPanelOpen ? "contained" : "outlined"}
+          size="large"
+          startIcon={<AutoAwesomeIcon />}
+        >
+          {status === "Incomplete" ? "AI Fill Inputs" : "AI Assistant"}
+        </Button>
+      ) : null;
 
   return ( 
     <Box sx={{ width: 500 }}>
@@ -269,10 +302,11 @@ export default function Bottombar(props) {
                             status != "Incomplete" ?
                             <Box sx={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
                               {validateScenarioButton}
+                              {aiAssistantButton}
                               <Button
                                 sx={styles.filled}
                                 onClick={() => handleClick(1)}
-                                disabled={Boolean(props.saving)}
+                                disabled={Boolean(props.saving || props.hasStagedAI)}
                                 variant="contained"
                                 size="large"
                                 endIcon={<ArrowForwardIcon /> }
@@ -282,19 +316,11 @@ export default function Bottombar(props) {
                             </Box> : 
                             <Box sx={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
                               {validateScenarioButton}
-                              {isAIAvailable && <Button
-                                sx={styles.unfilled}
-                                onClick={handleOpenAIPrompt}
-                                variant="outlined"
-                                size="large"
-                                startIcon={<AutoAwesomeIcon />}
-                              >
-                                AI Fill Inputs
-                              </Button>}
+                              {aiAssistantButton}
                               <Button
                                 sx={styles.filled}
                                 onClick={handleClickGenerateSpreadsheet}
-                                disabled={downloading}
+                                disabled={downloading || props.saving || inputDataEdited || Boolean(props.hasStagedAI)}
                                 variant="contained"
                                 size="large"
                                 startIcon={<FileDownloadIcon />}
@@ -309,7 +335,7 @@ export default function Bottombar(props) {
                             sx={styles.filled}
                             variant="contained"
                             size="large"
-                            disabled={disableOptimize || props.saving || inputDataEdited}
+                            disabled={disableOptimize || props.saving || inputDataEdited || props.hasStagedAI}
                             endIcon={<ArrowForwardIcon /> }
                           >
                             Optimize
@@ -321,7 +347,7 @@ export default function Bottombar(props) {
                             sx={styles.filled}
                             variant="contained"
                             size="large"
-                            disabled={disableOptimize || props.saving || inputDataEdited}
+                            disabled={disableOptimize || props.saving || inputDataEdited || props.hasStagedAI}
                             endIcon={<ArrowForwardIcon />}
                           >
                             Re-run Optimization
@@ -372,12 +398,6 @@ export default function Bottombar(props) {
         showError={showModalError}
         errorText={modalError}
       />
-      {isAIAvailable && <AIPromptDialog
-        open={openAIPrompt}
-        onClose={handleCloseAIPrompt}
-        scenarioId={id}
-        scenarioName={name}
-      />}
       <ScenarioValidationDialog
         open={openValidationDialog}
         loading={validationLoading}
@@ -388,6 +408,7 @@ export default function Bottombar(props) {
         onSelectTable={handleSelectValidationTable}
         onCheckFeasibility={() => handleValidateScenario(true)}
         onSelectIssue={issue => { setOpenValidationDialog(false); props.focusInputIssue?.(issue); }}
+        onAskAI={isAIAvailable && !isAIRunning ? handleFixValidationWithAI : undefined}
         onClose={handleCloseValidationDialog}
       />
     </Box>

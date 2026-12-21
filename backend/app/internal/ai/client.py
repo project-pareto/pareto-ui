@@ -11,11 +11,19 @@ A small wrapper around the OpenAI Python client that:
 """
 
 import os
+import threading
 import time
 import json
 from typing import List, Optional, Dict, Callable, Any
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 import openai
+
+from app.internal.ai.providers import (
+    AI_PROVIDERS,
+    PARETO_SYSTEM_PROMPT,
+    select_environment_client as _select_environment_client,
+)
 
 load_dotenv()
 
@@ -25,10 +33,13 @@ class OpenAIClientWrapper:
         self,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
-        model: str = "openai/gpt-5.2",
+        model: str = "cborg-coder-max",
         default_temperature: float = 0.0,
         max_retries: int = 3,
         backoff_factor: float = 1.0,
+        system_prompt: Optional[str] = PARETO_SYSTEM_PROMPT,
+        timeout: Optional[float] = None,
+        sdk_max_retries: Optional[int] = None,
     ):
         """
         Create the wrapper.
@@ -40,47 +51,68 @@ class OpenAIClientWrapper:
             default_temperature: default temperature for calls.
             max_retries: number of retries for transient errors.
             backoff_factor: multiplier for exponential backoff (seconds).
+            system_prompt: system message prepended to every request; None disables it.
         """
         if api_key is None:
-            api_key = os.environ.get("CBORG_API_KEY") or os.environ.get("OPENAI_API_KEY")
+            host = (urlsplit(base_url).hostname or "").lower() if base_url else ""
+            if not base_url or host in ("api.openai.com", "openai.com"):
+                api_key = os.environ.get("OPENAI_API_KEY")
+            else:
+                cborg_host = (urlsplit((os.environ.get("CBORG_BASE_URL") or "").strip()).hostname or "").lower()
+                if host == "api.cborg.lbl.gov" or (cborg_host and host == cborg_host):
+                    api_key = os.environ.get("CBORG_API_KEY")
 
         self.api_key = api_key.strip() if api_key else None
         self.base_url = base_url
+        self.timeout = timeout
+        self.sdk_max_retries = sdk_max_retries
         self.client = None
         if self.api_key:
             client_kwargs = {"api_key": self.api_key}
             if base_url:
                 client_kwargs["base_url"] = base_url
+            if timeout is not None:
+                client_kwargs["timeout"] = timeout
+            if sdk_max_retries is not None:
+                client_kwargs["max_retries"] = sdk_max_retries
             self.client = openai.OpenAI(**client_kwargs)
         self.model = model
         self.default_temperature = default_temperature
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
+        self.system_prompt = system_prompt
 
         # chat history (list of message dicts as expected by OpenAI chat API)
         # Example: {"role": "system", "content": "..."}
         self.history: List[Dict[str, str]] = []
+        self._lock = threading.RLock()
 
     # -------------------------
     # History management
     # -------------------------
     def add_message_to_history(self, role: str, content: str) -> None:
         """Append a message to the conversation history."""
-        self.history.append({"role": role, "content": content})
+        with self._lock:
+            self.history.append({"role": role, "content": content})
 
     def clear_history(self) -> None:
         """Clear conversation history."""
-        self.history = []
+        with self._lock:
+            self.history = []
 
     def save_history(self, path: str) -> None:
         """Save history to a JSON file."""
+        with self._lock:
+            snapshot = list(self.history)
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump(self.history, fh, ensure_ascii=False, indent=2)
+            json.dump(snapshot, fh, ensure_ascii=False, indent=2)
 
     def load_history(self, path: str) -> None:
         """Load history from a JSON file (overwrites current history)."""
         with open(path, "r", encoding="utf-8") as fh:
-            self.history = json.load(fh)
+            loaded = json.load(fh)
+        with self._lock:
+            self.history = loaded
 
     # -------------------------
     # Model / Key helpers
@@ -88,6 +120,10 @@ class OpenAIClientWrapper:
     def set_model(self, model_name: str) -> None:
         """Change the model to use for subsequent calls."""
         self.model = model_name
+
+    def set_system_prompt(self, system_prompt: Optional[str]) -> None:
+        """Change the system prompt prepended to every request; None disables it."""
+        self.system_prompt = system_prompt
 
     def set_api_key(self, api_key: Optional[str], base_url: Optional[str] = None) -> None:
         """Change API key (reinitializes underlying client)."""
@@ -100,6 +136,10 @@ class OpenAIClientWrapper:
         kwargs = {"api_key": self.api_key}
         if self.base_url:
             kwargs["base_url"] = self.base_url
+        if self.timeout is not None:
+            kwargs["timeout"] = self.timeout
+        if self.sdk_max_retries is not None:
+            kwargs["max_retries"] = self.sdk_max_retries
         self.client = openai.OpenAI(**kwargs)
 
     def is_available(self) -> bool:
@@ -109,13 +149,24 @@ class OpenAIClientWrapper:
     # -------------------------
     # Core call logic
     # -------------------------
+    _NON_RETRYABLE_ERRORS = (
+        openai.AuthenticationError,
+        openai.BadRequestError,
+        openai.PermissionDeniedError,
+        openai.NotFoundError,
+        openai.UnprocessableEntityError,
+        openai.APITimeoutError,
+    )
+
     def _call_with_retries(self, payload_fn: Callable[[], Any]) -> Any:
-        """Helper that runs payload_fn with simple retry/backoff on exceptions."""
+        """Helper that runs payload_fn with simple retry/backoff on transient exceptions."""
         attempt = 0
         while True:
             try:
                 return payload_fn()
-            except Exception as e:
+            except self._NON_RETRYABLE_ERRORS:
+                raise
+            except Exception:
                 attempt += 1
                 if attempt > self.max_retries:
                     raise
@@ -159,10 +210,15 @@ class OpenAIClientWrapper:
         if messages is not None:
             request_messages = [m.copy() for m in messages]
         else:
-            request_messages = [m.copy() for m in self.history]
+            with self._lock:
+                request_messages = [m.copy() for m in self.history]
 
         if prompt is not None:
             request_messages.append({"role": "user", "content": prompt})
+
+        # Prepend the configured system prompt unless one is already present
+        if self.system_prompt and (not request_messages or request_messages[0].get("role") != "system"):
+            request_messages = [{"role": "system", "content": self.system_prompt}] + request_messages
 
         # use the client to call the chat completions endpoint
         def payload():
@@ -226,23 +282,25 @@ class OpenAIClientWrapper:
                 resp = self.client.chat.completions.create(**create_kwargs)
                 # Accessing last choice
                 # Support both dict-like and attribute-like responses
-                try:
-                    # prefer attribute access if available
-                    content = resp.choices[-1].message.content
-                except Exception:
-                    # fallback for dict-like responses
-                    content = resp.get("choices", [{}])[-1].get("message", {}).get("content", "")
-                return content
+                choices = resp.get("choices") if isinstance(resp, dict) else getattr(resp, "choices", None)
+                if not choices:
+                    return ""
+                last_choice = choices[-1]
+                if isinstance(last_choice, dict):
+                    return last_choice.get("message", {}).get("content", "") or ""
+                message = getattr(last_choice, "message", None)
+                return (getattr(message, "content", None) if message else "") or ""
 
         assistant_text = self._call_with_retries(payload)
 
         # Optionally update history
         if add_to_history:
-            if prompt is not None:
-                # append the user message we sent
-                self.add_message_to_history("user", prompt)
-            # append assistant response
-            self.add_message_to_history("assistant", assistant_text)
+            with self._lock:
+                if prompt is not None:
+                    # append the user message we sent
+                    self.add_message_to_history("user", prompt)
+                # append assistant response
+                self.add_message_to_history("assistant", assistant_text)
 
         return assistant_text
 
@@ -261,13 +319,12 @@ class OpenAIClientWrapper:
         return self.chat(prompt=text, temperature=temperature, max_tokens=max_tokens, **kwargs)
         
 
-base_url = os.environ.get("CBORG_BASE_URL", "https://api.cborg.lbl.gov")
+def select_environment_client():
+    return _select_environment_client(OpenAIClientWrapper)
 
-cborg = OpenAIClientWrapper(
-    api_key=os.environ.get("CBORG_API_KEY"),
-    base_url=base_url,
-    model="openai/gpt-5.2",
-    default_temperature=0.0,
-    max_retries=2,
-    backoff_factor=1.0,
-)
+
+# The app-wide environment client (see ai/configuration.py, which imports this
+# as `environment_client`). The variable keeps the historical name `cborg` for
+# import compatibility; it now resolves to whichever provider's key is present,
+# with the aligned endpoint and default model.
+cborg = select_environment_client()

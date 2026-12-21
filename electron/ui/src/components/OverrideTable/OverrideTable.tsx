@@ -13,19 +13,20 @@ import OverrideTableRows from './OverrideTableRows';
 
 export default function OverrideTable(props: OverrideTableProps): JSX.Element {  
 
-  const {
-    category, 
-    data,
-    columnNodes, 
-    columnNodesMapping, 
-    scenario, 
-    show,
-    updateScenario,
-    newInfrastructureOverrideRow,
-    setNewInfrastructureOverrideRow,
-    rowFilterSet,
-    columnFilterSet
-  } = props
+    const {
+      category, 
+      data,
+      columnNodes, 
+      columnNodesMapping, 
+      scenario, 
+      show,
+      updateScenario,
+      newInfrastructureOverrideRow,
+      setNewInfrastructureOverrideRow,
+      rowFilterSet,
+      columnFilterSet,
+      disabled = false,
+    } = props
 
     const [rows, setRows] = useState<any[]>([]);
     const [page, setPage] = useState<number>(0);
@@ -78,6 +79,7 @@ export default function OverrideTable(props: OverrideTableProps): JSX.Element {
 
 
     const handleCheckOverride = (index: string, value: any) => {
+      if (disabled) return;
       let variable = category
       if(category ==="vb_y_overview_dict") variable = INFRASTRUCTURE_CAPEX_MAPPING[value[0]].variable_name
       let override_object: any = {variable: variable, isZero: false}
@@ -100,6 +102,7 @@ export default function OverrideTable(props: OverrideTableProps): JSX.Element {
     } 
 
     const handleInputOverrideValue = (event: any, number_value?: any) => {
+      if (disabled) return;
       let tempOverrideValues = {...scenario.override_values}
       let idx = (event.target.name as string).split("::")[0]
       let inputType = (event.target.name as string).split("::")[1]
@@ -149,6 +152,7 @@ export default function OverrideTable(props: OverrideTableProps): JSX.Element {
     }
 
     const addNewRow = (newOverride: any, newRow: any) => {
+      if (disabled) return;
       console.log('override value')
       console.log(newOverride)
       console.log('rowvalue')
@@ -213,6 +217,7 @@ const renderOutputTable = () => {
                 newInfrastructureOverrideRow={newInfrastructureOverrideRow}
                 setNewInfrastructureOverrideRow={setNewInfrastructureOverrideRow}
                 addNewRow={addNewRow}
+                disabled={disabled}
               />
               <TableFooter>
                 <TableRow>
@@ -230,7 +235,7 @@ const renderOutputTable = () => {
             
             </Table>
             {category === "vb_y_overview_dict" && 
-              <Button style={{marginTop: "15px", color: "#0884b4", backgroundColor: "white", marginBottom: '15px'}} variant="contained" onClick={() => setNewInfrastructureOverrideRow(true)}>
+              <Button style={{marginTop: "15px", color: "#0884b4", backgroundColor: "white", marginBottom: '15px'}} variant="contained" disabled={disabled} onClick={() => !disabled && setNewInfrastructureOverrideRow(true)}>
                 + Add infrastructure override
               </Button> 
             }
