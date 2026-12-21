@@ -11,6 +11,46 @@ import {
 } from './contracts/decode';
 import { decodeScenarioId, decodeValidation } from './contracts/scenario';
 
+declare global {
+  interface Window {
+    paretoApiToken?: string | (() => Promise<string>);
+  }
+}
+
+let cachedApiToken: string | null = null;
+let cachedTokenProvider: (() => Promise<string>) | null = null;
+let tokenPromise: Promise<string | undefined> | null = null;
+
+async function resolveApiToken(): Promise<string | undefined> {
+  if (typeof window === 'undefined' || !window.paretoApiToken) return undefined;
+  if (typeof window.paretoApiToken === 'string') return window.paretoApiToken;
+  const tokenProvider = window.paretoApiToken;
+  if (cachedTokenProvider !== tokenProvider) {
+    cachedApiToken = null;
+    cachedTokenProvider = null;
+    tokenPromise = null;
+  }
+  if (cachedApiToken) return cachedApiToken;
+  if (!tokenPromise) {
+    tokenPromise = (async () => {
+      try {
+        const token = await tokenProvider();
+        if (typeof token === 'string' && token) {
+          cachedApiToken = token;
+          cachedTokenProvider = tokenProvider;
+          return token;
+        }
+      } catch {
+        return undefined;
+      } finally {
+        tokenPromise = null;
+      }
+      return undefined;
+    })();
+  }
+  return tokenPromise;
+}
+
 export type ApiErrorCode =
   | 'network_error'
   | 'aborted'
@@ -86,8 +126,21 @@ function httpError(response: Response, body: unknown): ApiClientError {
 
 /** One attempt only. In particular, never replay a mutation after an uncertain acknowledgement. */
 async function requestResponse(url: string, init?: RequestInit): Promise<Response> {
+  const rawToken = typeof window !== 'undefined' ? window.paretoApiToken : undefined;
+  const token =
+    typeof rawToken === 'string' && rawToken
+      ? rawToken
+      : typeof rawToken === 'function'
+        ? (cachedTokenProvider === rawToken && cachedApiToken ? cachedApiToken : await resolveApiToken())
+        : undefined;
+  let requestInit = init;
+  if (token) {
+    const headers = new Headers(init?.headers);
+    headers.set('X-Pareto-Token', token);
+    requestInit = { ...init, headers };
+  }
   try {
-    return await fetch(url, init);
+    return await fetch(url, requestInit);
   } catch (error) {
     throw new ApiClientError(
       isAbort(error) ? 'aborted' : 'network_error',

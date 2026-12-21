@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from "react-router-dom";
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableRow } from '@mui/material';
-import { Paper, Grid, Box, Button, IconButton, Tooltip } from '@mui/material';
+import { Paper, Grid, Box, Button, Checkbox, FormControlLabel, IconButton, Tooltip } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import EditIcon from '@mui/icons-material/Edit';
@@ -12,6 +12,7 @@ import PopupModal from '../../components/PopupModal/PopupModal'
 import FileUploadModal from '../../components/FileUploadModal/FileUploadModal'
 import { useApp } from '../../AppContext';
 import { useScenario } from 'context/ScenarioContext';
+import { useOptionalAIPrompt } from '../../context/AIPromptContext';
 
 export default function ScenarioList() {
     const { 
@@ -34,6 +35,7 @@ export default function ScenarioList() {
     const [ id, setId ] = useState<string | number | null>(null)
     let navigate = useNavigate();
     const { port } = useApp()
+    const { isBackendAvailable, isAIEnabled, setAIEnabled } = useOptionalAIPrompt();
     const enabledStatusList = ['Optimized','Draft','failure', 'Not Optimized', 'Infeasible', 'Incomplete']
     const enabledStatusListCompare = ['Optimized']
 
@@ -141,7 +143,25 @@ export default function ScenarioList() {
             </Box>
         </Grid>
         <Grid item xs={5}>
-            <Box sx={{display: 'flex', justifyContent: 'flex-end'}}>
+            <Box sx={{display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 2}}>
+                <Tooltip
+                    title={
+                        isBackendAvailable
+                            ? "Show AI assistant and diagnosis features in the workspace"
+                            : "Configure an AI API key in Settings to enable AI features"
+                    }
+                >
+                    <FormControlLabel
+                        control={
+                            <Checkbox
+                                checked={Boolean(isAIEnabled && isBackendAvailable)}
+                                disabled={!isBackendAvailable}
+                                onChange={event => setAIEnabled?.(event.target.checked)}
+                            />
+                        }
+                        label="Enable AI Assistant"
+                    />
+                </Tooltip>
                 <h2><Button variant="contained" sx={styles.newButton} component="label" onClick={() => setShowFileModal(true)}>
                     + Create New Scenario
                     </Button>

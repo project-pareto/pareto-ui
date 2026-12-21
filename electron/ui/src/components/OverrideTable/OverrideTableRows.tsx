@@ -17,7 +17,8 @@ export default function OverrideTableRows(props: OverrideTableRowsProps): JSX.El
     handleInputOverrideValue,
     newInfrastructureOverrideRow,
     setNewInfrastructureOverrideRow,
-    addNewRow
+    addNewRow,
+    disabled = false,
   } = props
 
   const styles: any = {
@@ -59,6 +60,7 @@ return (
           scenario={scenario}
           handleCheckOverride={handleCheckOverride}
           handleInputOverrideValue={handleInputOverrideValue}
+          disabled={disabled}
         />
       ))}
       
@@ -73,6 +75,7 @@ return (
             handleInputOverrideValue={handleInputOverrideValue}
             setNewInfrastructureOverrideRow={setNewInfrastructureOverrideRow}
             addNewRow={addNewRow}
+            disabled={disabled}
         />
       }
 
@@ -94,6 +97,7 @@ return (
           handleInputOverrideValue={handleInputOverrideValue}
           columnNodes={columnNodes}
           columnNodesMapping={columnNodesMapping}
+          disabled={disabled}
         />
       )
       // }
@@ -111,7 +115,8 @@ function BinaryVariableRow(props: any) {
       index, 
       scenario,
       handleCheckOverride,
-      handleInputOverrideValue
+      handleInputOverrideValue,
+      disabled = false,
   } = props
 
   const styles: any ={
@@ -261,7 +266,7 @@ function BinaryVariableRow(props: any) {
           <FormControl sx={{ width: "100%" }} size="small">
             <InputLabel id="">Value</InputLabel>
             <Select
-              disabled={!Object.keys(scenario.override_values[category]).includes(`${index}`)}
+              disabled={disabled || !Object.keys(scenario.override_values[category]).includes(`${index}`)}
               labelId=""
               id=""
               name={`${index}::select`}
@@ -305,7 +310,7 @@ function BinaryVariableRow(props: any) {
             size="small" 
             label="Value"
             value={scenario.override_values[category][index].value !== undefined ? scenario.override_values[category][index].value : ""}
-            disabled={!Object.keys(scenario.override_values[category]).includes(`${index}`)}
+            disabled={disabled || !Object.keys(scenario.override_values[category]).includes(`${index}`)}
             onChange={handleInputOverrideValue} 
             onFocus={(event) => event.target.select()}
           />
@@ -318,7 +323,7 @@ function BinaryVariableRow(props: any) {
           size="small" 
           label="Value"
           value={scenario.override_values[category][uniqueIndex] !== undefined ? scenario.override_values[category][uniqueIndex].value : ""}
-          disabled={!Object.keys(scenario.override_values[category]).includes(`${uniqueIndex}`)}
+          disabled={disabled || !Object.keys(scenario.override_values[category]).includes(`${uniqueIndex}`)}
           onChange={handleInputOverrideValue} 
           onFocus={(event) => event.target.select()}
         />
@@ -348,7 +353,7 @@ function BinaryVariableRow(props: any) {
                   <FormControl sx={{ width: "100%" }} size="small">
                   <InputLabel id="">Value</InputLabel>
                   <Select
-                    // disabled={!Object.keys(scenario.override_values[category]).includes(`${index}`)}
+                    disabled={disabled}
                     labelId=""
                     id=""
                     name={`${uniqueIndex}::technology`}
@@ -376,6 +381,7 @@ function BinaryVariableRow(props: any) {
             style={styles.other}>
               <Checkbox
                   checked={overrideChecked}
+                  disabled={disabled}
                   onChange={() => handleCheckOverride(uniqueIndex, displayValue)}
               />
           </TableCell>
@@ -400,7 +406,8 @@ function RegularVariableRow(props) {
       handleCheckOverride,
       handleInputOverrideValue,
       columnNodesMapping,
-      columnNodes
+      columnNodes,
+      disabled = false,
   } = props
 
   const styles: any ={
@@ -462,6 +469,7 @@ return (
             style={styles.other}>
             <Checkbox
                 checked={overrideChecked}
+                disabled={disabled}
                 onChange={() => handleCheckOverride(uniqueIndex, value)}
             />
         </TableCell>
@@ -471,7 +479,7 @@ return (
                 size="small" 
                 label="Value"
                 value={scenario.override_values[category][uniqueIndex] !== undefined ? scenario.override_values[category][uniqueIndex].value : ""}
-                disabled={!Object.keys(scenario.override_values[category]).includes(`${uniqueIndex}`)}
+                disabled={disabled || !Object.keys(scenario.override_values[category]).includes(`${uniqueIndex}`)}
                 onChange={handleInput} 
                 onFocus={(event) => event.target.select()}
           />

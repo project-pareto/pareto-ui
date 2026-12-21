@@ -17,34 +17,42 @@ if __name__ == '__main__':
     import multiprocessing
     multiprocessing.freeze_support()
 
+import hmac
 import sys
 import os
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import uvicorn
 from dotenv import load_dotenv
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.dirname(SCRIPT_DIR))
 
-from app.internal.get_extensions import check_for_idaes_extensions, get_idaes_extensions
-from app.routers import scenarios, ai_settings
-import idaes.logger as idaeslog
-
-_log = idaeslog.getLogger(__name__)
-
-## load environment differently depending on mode (prod or dev)
+## load environment differently depending on mode (prod or dev) before router imports
+## so ai.client.select_environment_client() sees packaged .env keys and overrides.
 def get_base_dir():
     if getattr(sys, 'frozen', False):
-        # PyInstaller bundle:
-        return os.path.dirname(sys.executable)
+        # PyInstaller 6 puts data files under sys._MEIPASS (_internal), while user overrides may live next to the executable.
+        exe_dir = os.path.dirname(sys.executable)
+        if os.path.isfile(os.path.join(exe_dir, ".env")):
+            return exe_dir
+        if hasattr(sys, "_MEIPASS"):
+            return sys._MEIPASS
+        return exe_dir
     else:
         return os.path.dirname(os.path.abspath(__file__))
 
 base_dir = get_base_dir()
 dotenv_path = os.path.join(base_dir, ".env")
-_log.info(f"checking for .env in {dotenv_path}")
 load_dotenv(dotenv_path)
+
+from app.internal.get_extensions import check_for_idaes_extensions, get_idaes_extensions
+from app.routers import scenarios, ai_settings
+import idaes.logger as idaeslog
+
+_log = idaeslog.getLogger(__name__)
+_log.info(f"checking for .env in {dotenv_path}")
 
 
 # add pareto idaes_extensions path, remove idaes default path
@@ -62,12 +70,28 @@ else:
 
 app = FastAPI()
 
+API_TOKEN = (os.environ.get("PARETO_API_TOKEN") or "").strip()
+
+
+@app.middleware("http")
+async def verify_local_token(request: Request, call_next):
+    if API_TOKEN and request.method != "OPTIONS":
+        supplied = request.headers.get("x-pareto-token", "")
+        if not hmac.compare_digest(supplied.encode("utf-8"), API_TOKEN.encode("utf-8")):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized local API request."})
+    return await call_next(request)
+
+
+allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+if API_TOKEN:
+    allowed_origins.append("null")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Pareto-Token"],
 )
 
 app.include_router(scenarios.router)

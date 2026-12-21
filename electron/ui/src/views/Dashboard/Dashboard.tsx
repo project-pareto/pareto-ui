@@ -11,28 +11,97 @@ import DataInput from '../DataInput/DataInput'
 import Optimization from '../Optimization/Optimization'
 import ModelResults from '../ModelResults/ModelResults'
 import Sidebar from '../../components/Sidebar/Sidebar'
+import { DashboardAIOverlay, DashboardPendingAIBanner } from '../../components/AISidePanel/DashboardAIOverlay';
 import PopupModal from '../../components/PopupModal/PopupModal'
 import { useApp } from '../../AppContext';
 import { MapProvider } from '../../context/MapContext';
 import { useScenario } from "../../context/ScenarioContext";
+import { useDashboardAIHistory } from '../../hooks/useDashboardAIHistory';
 
 
 export default function Dashboard() {
   const { 
     scenarios, scenarioData: scenario, navigateToScenarioList: navigateHome, handleScenarioUpdate: updateScenario,
     handleEditScenarioName, section, category, handleSetSection,
-    handleSetCategory, appState, backgroundTasks, syncScenarioData,
+    handleSetCategory, appState, backgroundTasks, syncScenarioData, acceptSavedScenario, runScenarioSave,
     copyAndRunOptimization, handleUpdateExcel, isSaving, saveError, inputFocus, focusInputIssue,
     startOptimization: handleRunModel, optimizationStart, isStartingOptimization, retryOptimizationStart, dismissOptimizationStart,
+    undoHistory = [],
+    redoHistory = [],
+    canRevertSaved = false,
+    canRedoSaved = false,
+    getLatestUndoEntry,
+    revertLastSavedChange,
+    redoLastRevertedChange,
+    discardDraftEdits,
+    markNextSaveMeta,
+    clearTransientSaveError,
+    setHasUnsavedChanges,
   } = useScenario();
   // console.log(scenario)
   
   const [ name, setName ] = useState<string>('')
   const [ openEditName, setOpenEditName ] = useState<boolean>(false)
   const [ inputDataEdited, setInputDataEdited ] = useState<boolean>(false)
+  const [ hasPendingCompletionEdits, setHasPendingCompletionEdits ] = useState<boolean>(false)
+  const [ revalidateSignal, setRevalidateSignal ] = useState<number>(0)
+
   const enabledStatusList = ['Optimized','Draft','failure', 'Not Optimized', 'Infeasible']
   const disableOptimize = isStartingOptimization || backgroundTasks.length > 0 || !enabledStatusList.includes(scenario?.results?.status);
   const showSidebar = section === 0 || (section === 2 && !optimizationStart && scenario?.results?.status?.includes('Optimized'));
+
+  const confirmDiscardCompletionEdits = () => {
+    if (!hasPendingCompletionEdits) return true;
+    if (!window.confirm('You have unsaved inline edits. Discard them and leave?')) return false;
+    setHasPendingCompletionEdits(false);
+    return true;
+  };
+
+  const {
+    showAIPanel,
+    activeAIPanelWidth,
+    isAIRunningForScenario,
+    aiDiff,
+    previewScenario,
+    isApplyingAI,
+    mapEditDisabled,
+    toolbarProps,
+    dataInputAIProps,
+    pendingBannerProps,
+    overlayProps,
+    handleRevertManualEdits,
+  } = useDashboardAIHistory({
+    scenario,
+    section,
+    category,
+    backgroundTasks,
+    isSaving,
+    isStartingOptimization,
+    inputDataEdited,
+    hasPendingCompletionEdits,
+    confirmDiscardCompletionEdits,
+    setInputDataEdited,
+    handleSetSection,
+    handleSetCategory,
+    handleUpdateExcel,
+    updateScenario,
+    syncScenarioData,
+    undoHistory,
+    redoHistory,
+    canRevertSaved,
+    canRedoSaved,
+    getLatestUndoEntry,
+    revertLastSavedChange,
+    redoLastRevertedChange,
+    discardDraftEdits,
+    markNextSaveMeta,
+    clearTransientSaveError,
+    onTriggerRevalidate: () => {
+      handleSetSection(0);
+      handleSetCategory('Complete Scenario Inputs');
+      setRevalidateSignal(prev => prev + 1);
+    },
+  });
 
   const handleOpenEditName = () => setOpenEditName(true);
   const handleCloseEditName = () => setOpenEditName(false);
@@ -42,19 +111,37 @@ export default function Dashboard() {
     TODO: make api call to fetch scenario by ID here.
   */
 
+  useEffect(() => {
+    setRevalidateSignal(0);
+    setHasPendingCompletionEdits(false);
+  }, [scenario?.id]);
+
+  useEffect(() => {
+    setHasUnsavedChanges?.(inputDataEdited || hasPendingCompletionEdits);
+  }, [inputDataEdited, hasPendingCompletionEdits, setHasUnsavedChanges]);
+
+  useEffect(() => {
+    return () => {
+      setHasUnsavedChanges?.(false);
+    };
+  }, [setHasUnsavedChanges]);
+
   useEffect(()=>{
     try {
       if(!scenario) {
         navigateHome()
       } else {
-        setInputDataEdited(false)
         setName(scenario.name)
       }
     }
     catch (e){
       console.error('unable to set scenario name: ',e)
     }
-  }, [scenario]);
+  }, [scenario, navigateHome]);
+
+  useEffect(() => {
+    setInputDataEdited(false);
+  }, [scenario?.id, scenario?.input_revision]);
 
    const styles = {
     shiftTextLeft: {
@@ -79,12 +166,22 @@ export default function Dashboard() {
     handleEditScenarioName(name, scenario.id, true)
     setOpenEditName(false)
   }
+
+  const handleRequestValidation = () => {
+    if (!confirmDiscardCompletionEdits()) return;
+    handleSetSection(0);
+    handleSetCategory('Complete Scenario Inputs');
+    setRevalidateSignal(prev => prev + 1);
+  };
   
   return (
-    <MapProvider scenario={scenario} handleUpdateScenario={updateScenario}>
+    <MapProvider scenario={scenario} handleUpdateScenario={updateScenario} disabled={mapEditDisabled}>
       <ProcessToolbar 
         hasOptimizationStart={!!optimizationStart}
-        handleSelection={handleSetSection} 
+        handleSelection={(nextSection: number) => {
+          if (nextSection !== section && !confirmDiscardCompletionEdits()) return;
+          handleSetSection(nextSection);
+        }}
         selected={section} 
         scenario={scenario}
         category={category} 
@@ -92,11 +189,15 @@ export default function Dashboard() {
         handleUpdateExcel={handleUpdateExcel}
         setInputDataEdited={setInputDataEdited}
         syncScenarioData={syncScenarioData}
+        {...toolbarProps}
       >
       </ProcessToolbar>
       {showSidebar &&
         <Sidebar 
-          handleSetCategory={handleSetCategory} 
+          handleSetCategory={(nextCategory: string) => {
+            if (nextCategory !== category && !confirmDiscardCompletionEdits()) return;
+            handleSetCategory(nextCategory);
+          }}
           scenario={scenario} 
           section={section} 
           category={category} 
@@ -105,11 +206,23 @@ export default function Dashboard() {
           handleUpdateExcel={handleUpdateExcel}
           setInputDataEdited={setInputDataEdited}
           syncScenarioData={syncScenarioData}
+          onDiscardManualEdits={handleRevertManualEdits}
+          aiDiff={aiDiff}
+          mapEditDisabled={mapEditDisabled}
           >
         </Sidebar>
       }
       
-    <Grid container spacing={1} sx={showSidebar ? styles.shiftTextRight : {}}>
+    <Grid
+      container
+      spacing={1}
+      sx={{
+        paddingLeft: showSidebar ? '240px' : '0px',
+        paddingRight: showAIPanel ? `${activeAIPanelWidth}px` : '0px',
+        pb: 9,
+        transition: 'padding-right 180ms ease',
+      }}
+    >
       <Grid item xs={4} ></Grid>
       <PopupModal
         input
@@ -129,7 +242,19 @@ export default function Dashboard() {
         <b id='scenarioTitle' >
         {(scenario && section===0) && 
         <p>{scenario.name}
-        <IconButton onClick={handleOpenEditName} style={{fontSize:"15px", zIndex:'0'}} disabled={enabledStatusList.includes(scenario.results.status) ? false : true}>
+        <IconButton
+          onClick={handleOpenEditName}
+          style={{fontSize:"15px", zIndex:'0'}}
+          disabled={
+            !enabledStatusList.includes(scenario.results?.status) ||
+            inputDataEdited ||
+            hasPendingCompletionEdits ||
+            aiDiff.hasStagedChanges ||
+            isSaving ||
+            isApplyingAI ||
+            isAIRunningForScenario
+          }
+        >
           <EditIcon fontSize='inherit'/>
         </IconButton>
         </p>
@@ -140,20 +265,40 @@ export default function Dashboard() {
       <Grid item xs={4}>
       </Grid>
       <Grid item xs={12}>
-      {saveError && <Alert severity="error" action={<Button disabled={isSaving} onClick={syncScenarioData}>Reload saved inputs</Button>}>{saveError}</Alert>}
+      {saveError && <Alert severity="error" action={<Button disabled={isSaving} onClick={() => { setInputDataEdited(false); syncScenarioData(); }}>Reload saved inputs</Button>}>{saveError}</Alert>}
       {isSaving && <Alert severity="info">Saving scenario…</Alert>}
-      {(scenario && section === 0 && category === 'Complete Scenario Inputs') && <ScenarioCompletion scenario={scenario}
-        disabled={inputDataEdited || isSaving || !!saveError || isStartingOptimization || backgroundTasks.includes(scenario.id)} onSelect={focusInputIssue} />}
-      {(scenario && section===0 && category !== 'Complete Scenario Inputs') &&
+      <DashboardPendingAIBanner {...pendingBannerProps} />
+      {(scenario && section === 0 && category === 'Complete Scenario Inputs') && (
+        <ScenarioCompletion
+          scenario={scenario}
+          disabled={
+            inputDataEdited ||
+            aiDiff.hasStagedChanges ||
+            !!saveError ||
+            isStartingOptimization ||
+            isApplyingAI ||
+            isAIRunningForScenario ||
+            backgroundTasks.some(t => String(t) === String(scenario.id))
+          }
+          onSelect={focusInputIssue}
+          validateSignal={revalidateSignal}
+          onConsumeValidateSignal={() => setRevalidateSignal(0)}
+          syncScenarioData={syncScenarioData}
+          onAdvance={() => handleSetSection(1)}
+          onPendingInlineEditsChange={setHasPendingCompletionEdits}
+        />
+      )}
+      {(previewScenario && section===0 && category !== 'Complete Scenario Inputs') &&
         <DataInput 
           handleUpdateExcel={handleUpdateExcel} 
           category={category} 
-          scenario={scenario} 
+          scenario={previewScenario} 
           edited={inputDataEdited} 
           handleEditInput={setInputDataEdited}
           syncScenarioData={syncScenarioData}
           handleSetCategory={handleSetCategory} 
           updateScenario={updateScenario}
+          {...dataInputAIProps}
         />
       }
       {(scenario && section===1) && 
@@ -163,8 +308,8 @@ export default function Dashboard() {
           updateScenario={updateScenario}
           handleRunModel={handleRunModel}
           backgroundTasks={backgroundTasks} 
-          disabled={disableOptimize}
-          saving={isSaving || !!saveError}
+          disabled={disableOptimize || inputDataEdited || hasPendingCompletionEdits || aiDiff.hasStagedChanges || isAIRunningForScenario}
+          saving={isSaving || isApplyingAI || !!saveError}
         />
       }
       {section === 2 && optimizationStart && (optimizationStart.error ?
@@ -172,7 +317,7 @@ export default function Dashboard() {
           <Alert severity={optimizationStart.phase === 'uncertain' ? 'warning' : 'error'}>{optimizationStart.error}</Alert>
           {optimizationStart.phase === 'uncertain' ? <Button onClick={retryOptimizationStart}>Retry start request</Button> : <>
             <Button onClick={() => {dismissOptimizationStart(); syncScenarioData(); handleSetSection(0); handleSetCategory('Complete Scenario Inputs');}}>Review inputs &amp; settings</Button>
-            {scenario.results.status === 'Optimized' && <Button onClick={dismissOptimizationStart}>View previous results</Button>}
+            {scenario?.results?.status === 'Optimized' && <Button onClick={dismissOptimizationStart}>View previous results</Button>}
           </>}
         </Box> : <OptimizationProgress status={optimizationStart.phase === 'copying' ? 'Copying scenario' : 'Submitting request'} />)}
       {(scenario && section===2 && !optimizationStart) &&
@@ -185,12 +330,18 @@ export default function Dashboard() {
           scenarios={scenarios}
           updateScenario={updateScenario}
           handleSetCategory={handleSetCategory} 
+          disabled={Boolean(aiDiff.hasStagedChanges || isSaving || isApplyingAI || isAIRunningForScenario || isStartingOptimization || !!saveError)}
         />
       }
       </Grid>
     </Grid>
     <Bottombar
-      saving={isSaving || !!saveError || isStartingOptimization}
+      saving={isSaving || isApplyingAI || !!saveError || isStartingOptimization}
+      hasStagedAI={Boolean(aiDiff.hasStagedChanges || isAIRunningForScenario || hasPendingCompletionEdits)}
+      onRequestValidation={handleRequestValidation}
+      onDiscardManualEdits={handleRevertManualEdits}
+      acceptSavedScenario={acceptSavedScenario}
+      runScenarioSave={runScenarioSave}
       focusInputIssue={focusInputIssue}
       handleSelection={handleSetSection} 
       handleSetCategory={handleSetCategory}
@@ -207,6 +358,7 @@ export default function Dashboard() {
       copyAndRunOptimization={copyAndRunOptimization}
       port={port}
       />
+    <DashboardAIOverlay {...overlayProps} />
     </MapProvider>
   );
 

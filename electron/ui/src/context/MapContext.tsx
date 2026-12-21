@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useContext, useEffect, useState } from "react";
 import { reverseMapCoordinates, convertMapDataToBackendFormat, generateNewName, reconcilePipelineSegmentLengths, reconcilePipelineOutgoingNodes, getAllowedPipelineConnectionCandidates } from "../util";
 import { useApp } from '../AppContext';
 import { useScenario } from './ScenarioContext';
@@ -10,9 +10,9 @@ import type { CoordinateTuple, MapData, MapContextData, MapEditorNode, SelectedN
 const MapContext = createContext<MapContextValue | undefined>(undefined);
 
 // Provider component
-export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, handleUpdateScenario }) => {
+export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, handleUpdateScenario, disabled = false }) => {
     const { port } = useApp();
-    const { acceptSavedScenario } = useScenario();
+    const { acceptSavedScenario, runScenarioSave } = useScenario();
     const [ lineData, setLineData ] = useState<MapEditorNode[]>([]);
     const [ nodeData, setNodeData ] = useState<MapEditorNode[]>([]);
     const [networkMapData, setNetworkMapData] = useState<MapContextData>([] as []);
@@ -33,7 +33,21 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
         setPipelineConnectionSelectionIndex(null);
     }
 
+    useEffect(() => {
+        deselectActiveNode();
+    }, [scenario?.id, scenario?.input_revision]);
+
+    useEffect(() => {
+        if (!disabled) return;
+        setSelectingPipelineConnectionFromMap(false);
+        setPipelineConnectionSelectionIndex(null);
+        if (creatingNewNode) {
+            deselectActiveNode();
+        }
+    }, [disabled, creatingNewNode]);
+
     const addNode = (): void => {
+        if (disabled) return;
         setSelectingPipelineConnectionFromMap(false);
         setPipelineConnectionSelectionIndex(null);
         const newNode: SelectedNodeState = {
@@ -51,6 +65,7 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
     };
 
     const addPipeline = (): void => {
+        if (disabled) return;
         setSelectingPipelineConnectionFromMap(false);
         setPipelineConnectionSelectionIndex(null);
         const newPipeline: SelectedNodeState = {
@@ -68,6 +83,7 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
 
     const handleMapClick = (coords: CoordinateTuple): void => {
         if (creatingNewNode) {
+            if (disabled) return;
             // If we are creating a new node, use the location on the map that is clicked to set the coordinates.
             const nodeCoordinates = reverseMapCoordinates(coords) as CoordinateTuple;
             if (showNetworkNode) { // if type node
@@ -136,6 +152,7 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
 
     const clickNode = (node: MapEditorNode, idx: number): void => {
         if (selectedNode?.node?.node_type === "path" && selectingPipelineConnectionFromMap) {
+            if (disabled) return;
             const pipelineNodes = selectedNode.node.nodes || [];
             // Reuse the same candidate filter as the editor dropdowns so map picks and form picks behave identically.
             const allowedCandidates = getAllowedPipelineConnectionCandidates(nodeData, pipelineNodes, pipelineConnectionSelectionIndex);
@@ -171,6 +188,7 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
     }
 
     const saveNodeChanges = (updatedNode: MapEditorNode, deselectAfterwards: boolean = true): void => {
+        if (disabled) return;
         const idx = selectedNode?.idx;
         let nodeList: MapEditorNode[];
         let update: MapEditorNode[];
@@ -225,6 +243,7 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
     }
 
     const deleteSelectedNode = (): void => {
+        if (disabled) return;
         const idx = selectedNode?.idx;
         let updateKey: "all_nodes" | "arcs" | undefined;
         let backendUpdate: MapData['all_nodes'] | MapData['arcs'];
@@ -259,10 +278,15 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
     }
 
     const handleFileUpload = async (file: File, defaultNodeType?: string): Promise<void> => {
+        if (disabled) return;
         const formData = new FormData();
         formData.append('file', file, file.name);
 
-        acceptSavedScenario(await uploadAdditionalMap(port, formData, scenario?.id, defaultNodeType));
+        if (runScenarioSave && scenario?.id !== undefined) {
+            await runScenarioSave(scenario.id, () => uploadAdditionalMap(port, formData, scenario?.id, defaultNodeType));
+        } else {
+            acceptSavedScenario(await uploadAdditionalMap(port, formData, scenario?.id, defaultNodeType));
+        }
     }
 
     const value: MapContextValue = {

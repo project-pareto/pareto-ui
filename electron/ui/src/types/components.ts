@@ -27,6 +27,7 @@ export interface ModelResultsProps {
   syncScenarioData?: (id?: string | number) => void;
   scenarios?: ScenarioMap;
   handleSetCategory?: (category: string) => void;
+  disabled?: boolean;
 }
 
 export interface SankeyPlotProps {
@@ -59,6 +60,7 @@ export interface NetworkDiagramProps {
   syncScenarioData?: (id?: string | number) => void;
   showMapTypeToggle?: boolean;
   interactive?: boolean;
+  disabled?: boolean;
   width?: number | string;
   height?: number | string;
   [key: string]: any;
@@ -69,7 +71,7 @@ export interface DataTableProps {
   scenario: Scenario;
   data: Record<string, any>;
   category: string;
-  updateScenario?: (updatedScenario: Scenario) => void;
+  updateScenario?: (updatedScenario: Scenario, keepOptimized?: boolean) => void;
   setScenario?: (scenario: Scenario) => void;
   OVERRIDE_CATEGORIES?: string[];
   overrideValues?: any;
@@ -87,6 +89,8 @@ export interface DataTableProps {
   handleEditInput?: (edited: boolean) => void;
   setShowError?: (b: boolean) => void;
   deltaDictionary?: any;
+  disabled?: boolean;
+  onRevertStagedCell?: (rowIdx: number, colIdx: number) => void;
 
   [key: string]: any;
 }
@@ -100,6 +104,15 @@ export interface DataInputProps {
   handleUpdateExcel: (id: string | number, tableKey: string, updatedTable: ParameterTable) => void | Promise<boolean>;
   handleEditInput: (edited: boolean) => void;
   edited: boolean;
+  aiDiff?: import('../utils/aiStaging').ScenarioAIDiff;
+  isApplyingAI?: boolean;
+  isAIRunning?: boolean;
+  isBusyAI?: boolean;
+  onApplyAIStaged?: () => Promise<void>;
+  onDiscardAIStaged?: () => void;
+  onUpdateStagedTable?: (tableKey: string, updatedTable: ParameterTable) => void;
+  onDiscardManualEdits?: () => void;
+  onRevertStagedCell?: (tableKey: string, rowIdx: number, colIdx: number) => void;
 }
 
 export interface FilterDropdownProps {
@@ -144,6 +157,7 @@ export interface OverrideTableProps {
   columnFilterSet?: Record<string, {checked: boolean; amt: number}>;
   overrideValues?: any;
   setOverrideValues?: (v: any) => void;
+  disabled?: boolean;
 }
 
 export interface OverrideTableRowsProps {
@@ -157,6 +171,7 @@ export interface OverrideTableRowsProps {
   newInfrastructureOverrideRow?: boolean;
   setNewInfrastructureOverrideRow?: (b: boolean) => void;
   addNewRow?: (newOverride: any, newRow: any) => void;
+  disabled?: boolean;
 }
 
 export interface NewOverrideRowProps {
@@ -166,6 +181,7 @@ export interface NewOverrideRowProps {
   handleInputOverrideValue: (event: any, number_value?: any) => void;
   setNewInfrastructureOverrideRow: (b: boolean) => void;
   addNewRow: (newOverride: any, newRow: any) => void;
+  disabled?: boolean;
 }
 
 export interface ComparisonTableProps {
@@ -209,6 +225,7 @@ export interface SidebarProps {
   handleUpdateExcel?: (id: string | number, tableKey: string, updatedTable: ParameterTable) => void | Promise<boolean>;
   setInputDataEdited?: (b: boolean) => void;
   syncScenarioData?: (id?: string | number) => void;
+  onDiscardManualEdits?: () => void;
   [key: string]: any;
 }
 
@@ -298,6 +315,7 @@ export interface InputSummaryProps {
   flowbackRates: ParameterTable;
   updateScenario: (updatedScenario: Scenario) => void;
   handleSetCategory: (category: string) => void;
+  uploadDisabled?: boolean;
   [key: string]: any;
 }
 

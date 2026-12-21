@@ -3,9 +3,10 @@ import {Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, TextFi
 import {fillScenarioInputs} from '../../services/app.service';
 import type {Scenario, ScenarioFillPreview} from '../../types';
 
-export default function IssueFill({port, scenarioId, revision, section, title, count, disabled, onSaved}: {
+export default function IssueFill({port, scenarioId, revision, section, title, count, disabled, onSaved, onRunSave}: {
   port: number; scenarioId: number; revision: string; section: string; title: string; count: number;
   disabled: boolean; onSaved: (scenario: Scenario) => void;
+  onRunSave?: (work: () => Promise<Scenario>) => Promise<Scenario | null>;
 }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState('');
@@ -29,9 +30,14 @@ export default function IssueFill({port, scenarioId, revision, section, title, c
         value: apply && preview ? preview.value : Number(value),
       };
       if (apply) {
-        const data = await fillScenarioInputs(port, scenarioId, {...payload, apply: true});
+        if (onRunSave) {
+          await onRunSave(() => fillScenarioInputs(port, scenarioId, {...payload, apply: true}));
+        } else {
+          const data = await fillScenarioInputs(port, scenarioId, {...payload, apply: true});
+          onSaved(data);
+        }
         if (requestVersion.current !== version) return;
-        onSaved(data); setOpen(false);
+        setOpen(false);
       } else {
         const data = await fillScenarioInputs(port, scenarioId, {...payload, apply: false});
         if (requestVersion.current === version) setPreview(data);

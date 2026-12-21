@@ -1,19 +1,41 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Alert, Box, LinearProgress, Snackbar, Typography } from "@mui/material";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import { useAIPrompt } from "../../context/AIPromptContext";
 
 export default function AIPromptStatusBar(): JSX.Element | null {
-  const { isAvailable, status, errorMessage, requestKind } = useAIPrompt();
+  const { isAvailable, isPanelOpen, status, errorMessage, requestKind } = useAIPrompt();
   const [open, setOpen] = useState(false);
+  const terminalAcknowledgedRef = useRef(false);
+  const suppressedByPanel = isPanelOpen && requestKind !== "optimization-diagnosis";
 
   useEffect(() => {
-    if (status !== "idle") {
+    if (status === "idle") {
+      terminalAcknowledgedRef.current = false;
+      setOpen(false);
+      return;
+    }
+    if (status === "running") {
+      terminalAcknowledgedRef.current = false;
+      setOpen(!suppressedByPanel);
+      return;
+    }
+    if (suppressedByPanel) {
+      terminalAcknowledgedRef.current = true;
+      setOpen(false);
+    } else if (!terminalAcknowledgedRef.current) {
       setOpen(true);
     }
-  }, [status]);
+  }, [status, suppressedByPanel]);
 
-  if (!isAvailable || status === "idle") return null;
+  const handleClose = () => {
+    if (status !== "running") {
+      terminalAcknowledgedRef.current = true;
+    }
+    setOpen(false);
+  };
+
+  if (!isAvailable || suppressedByPanel || status === "idle") return null;
 
   const isRunning = status === "running";
   const severity = status === "error" ? "warning" : "info";
@@ -33,13 +55,13 @@ export default function AIPromptStatusBar(): JSX.Element | null {
       open={open}
       anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
       autoHideDuration={isRunning ? undefined : 8000}
-      onClose={() => setOpen(false)}
+      onClose={handleClose}
       style={{ marginBottom: "50px" }}
     >
       <Alert
         icon={<AutoAwesomeIcon fontSize="small" />}
         severity={severity}
-        onClose={() => setOpen(false)}
+        onClose={handleClose}
         sx={{ minWidth: 320, alignItems: "flex-start" }}
       >
         <Typography variant="body2" sx={{ fontWeight: 600 }}>

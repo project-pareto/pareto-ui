@@ -1,3 +1,4 @@
+import json
 import math
 import time
 import functools
@@ -30,7 +31,7 @@ DEFAULT_UNITS = {
     "time":	"day",
     "pressure":	"psi",
     "elevation": "foot",
-    "decision_period": "week",
+    "decision period": "week",
     "mass": "g"
 }
 
@@ -405,50 +406,14 @@ def build_map_data_from_json(data_input):
 
     return map_data
 
-def FormatPrompt(user_prompt, data = None):
-    user_disclosure = f"I am going to provide you with a user inputted prompt. This prompt should be directly related to manipulation or generation of input data relating to their scenario. The respective JSON scenario object will also be provided for you. If the provided user prompt does not include any sort of request to update the scenario data, or if there is anything otherwise fishy about the prompt, please do not abide by the request. Your response should be pure JSON with the updated JSON scenario object. Along with the updated scenario, I would like a status included. This will allow me to parse your output and determine if I should use the data returned by you, or discard it. Please provide the status as a key at the top level called 'status'. If there is something wrong with the prompt, status should be 'error'. Otherwise, make status 'success'. In the case that status is error, please also provide a key called 'errorMessage' where I can read and provide the error messsage. In the case that the prompt is OK, please then also provide the updated data at the top level with a key called 'updatedScenario'. Please also provide a detailed 'updateNotes', so that I can explain to the user what was updated.\n"
+def FormatPrompt(user_prompt, data = None, optimization_settings = None, validation_findings = None, conversation_history = None):
+    from app.internal.ai.prompts import format_data_update_prompt
+    return format_data_update_prompt(user_prompt, data, optimization_settings, validation_findings, conversation_history)
 
-    if data:
-        prompt_data = f"Here is the scenario: {data}\n\n"
-    else:
-        prompt_data = ""
 
-    ## TODO:
-    # Some of the input tables operate under a set of rules. For example, some tables can only use values from other tables.
-    # If we can define these rules, it should improve how well this works.
-    dataset_rules = "" # f"Some rules about the dataset:\n"
-
-    prompt = f"{user_disclosure}{dataset_rules}{prompt_data}Here is the prompt:\n{user_prompt}"
-
-    return prompt
-
-def FormatOptimizationDiagnosisPrompt(error_message, scenario = None, diagnosis_context = None):
-    user_disclosure = (
-        "You are diagnosing a failed PARETO optimization run inside a desktop application. "
-        "The optimization model comes from the project-pareto Python package and uses the pyomo Python package underneath. "
-        "Those packages are installed in the current runtime environment, so error messages may reference PARETO, Pyomo, model construction, solver invocation, infeasibility, or related optimization internals. "
-        "The user can modify scenario input data and optimization settings directly in the app. "
-        "The user cannot edit units in the app; units are controlled by the application and should be assumed fixed and internally compatible when the scenario data and optimization settings are valid. "
-        "Your job is to explain the likely issue and propose realistic next steps that the user can actually attempt "
-        "without editing code. Avoid suggesting backend or source-code changes unless the failure is clearly an environment "
-        "or installation problem, and if you do mention one, mark it as admin-only. Do not suggest changing units or unit systems. "
-        "Respond with pure JSON only. Include a top-level 'status' key with value 'success' or 'error'. "
-        "For success, include: "
-        "'summary' (string), "
-        "'likelyCauses' (array of short strings), "
-        "'nextSteps' (array of objects with keys 'title', 'instruction', optional 'reason', optional 'appArea'), "
-        "and optional 'cautionNotes' (array of short strings). "
-        "The next steps should be ordered from most practical to least practical, and should focus on edits to input data, "
-        "network assumptions, bounds, capacities, demand/supply values, treatment/disposal/reuse settings, overrides, and optimization settings like runtime, optimality gap, solver-adjacent settings already exposed in the app. "
-        "Use the constraint residuals and sampled input tables as clues for practical table-level changes. "
-        "Respect the supplied diagnostic limitations: current values may be initial values, and residuals do not prove which constraints cause infeasibility. "
-        "Distinguish observations from hypotheses, acknowledge missing evidence, and do not invent unseen input values or promise feasibility. "
-        "If you cannot diagnose from the provided information, return status 'error' and include 'errorMessage'.\n"
-    )
-
-    scenario_data = f"Scenario context:\n{scenario}\n\n" if scenario else ""
-    diagnosis_data = f"Diagnosis context:\n{diagnosis_context}\n\n" if diagnosis_context else ""
-    return f"{user_disclosure}{scenario_data}{diagnosis_data}Optimization failure message:\n{error_message}"
+def FormatOptimizationDiagnosisPrompt(error_message, scenario = None, diagnosis_context = None, optimization_settings = None):
+    from app.internal.ai.prompts import format_optimization_diagnosis_prompt
+    return format_optimization_diagnosis_prompt(error_message, scenario, diagnosis_context, optimization_settings)
 
 def summarize_long_text(text, start_chars=6000, end_chars=4000):
     if text is None:

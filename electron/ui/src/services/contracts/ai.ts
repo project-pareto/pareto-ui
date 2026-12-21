@@ -102,10 +102,13 @@ const failure = (value: unknown, path: string): AIPromptResponse | null => {
     error: optional(string),
     errorMessage: optional(string),
     detail: optional(string),
+    questions: optional(array(string)),
   })(value, path);
   const message = body.errorMessage || body.detail || body.error;
   if (!message?.trim()) throw new DecodeError(path, 'an AI error message');
-  return { status: 'error', errorMessage: message };
+  // questions survive error responses too: the structural guard can reject an
+  // unusable scenario while still asking the user targeted follow-ups.
+  return { status: 'error', errorMessage: message, questions: body.questions };
 };
 
 export const decodeAIPromptResponse: Decoder<AIPromptResponse> = (value, path) => {
@@ -113,15 +116,35 @@ export const decodeAIPromptResponse: Decoder<AIPromptResponse> = (value, path) =
   if (error) return error;
   const result = object({
     status: literal('success'),
-    updatedScenario: unknown,
+    reply: optional(string),
+    // updatedScenario is optional: a conversational review or questions-only
+    // response is a valid success.
+    updatedScenario: optional(unknown),
     updateNotes: optional(array(string)),
     updatedNotes: optional(array(string)),
+    questions: optional(array(string)),
   })(value, path);
-  return {
+  const notes = result.updateNotes ?? result.updatedNotes;
+  const trimmedReply = result.reply?.trim() || undefined;
+  const hasUpdates = result.updatedScenario !== undefined && result.updatedScenario !== null;
+  if (
+    !hasUpdates &&
+    (!result.questions || result.questions.length === 0) &&
+    trimmedReply === undefined &&
+    (!notes || notes.length === 0)
+  ) {
+    throw new DecodeError(path, 'an AI response with a reply, updates, or questions');
+  }
+  const decoded: AIPromptResponse = {
     status: 'success',
-    updatedScenario: updatedInputs(result.updatedScenario, `${path}.updatedScenario`),
-    updateNotes: result.updateNotes ?? result.updatedNotes,
+    updatedScenario: hasUpdates
+      ? updatedInputs(result.updatedScenario, `${path}.updatedScenario`)
+      : undefined,
+    updateNotes: notes,
+    questions: result.questions,
   };
+  if (trimmedReply !== undefined) decoded.reply = trimmedReply;
+  return decoded;
 };
 
 export const decodeAIOptimizationDiagnosis: Decoder<AIOptimizationDiagnosisResponse> = (

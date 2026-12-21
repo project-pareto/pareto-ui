@@ -111,7 +111,7 @@ export default function ModelResults(props: ModelResultsProps): JSX.Element {
     }
   }
 
-  const isDiagnosingError = aiStatus === "running" && requestKind === "optimization-diagnosis";
+  const isDiagnosingError = aiStatus === "running" && requestKind === "optimization-diagnosis" && requestScenarioId === Number(props.scenario.id);
   const [ diagnosisSyncedAt, setDiagnosisSyncedAt ] = useState<string | null>(null)
   const rawFailureMessage = props.scenario.results.error
     || (props.scenario.results.status === "Infeasible"
@@ -133,6 +133,7 @@ export default function ModelResults(props: ModelResultsProps): JSX.Element {
   const isInfeasibleStatus = props.scenario.results.status === "Infeasible";
   const shouldShowDiagnosisPanel = props.scenario.results.status === "failure" || isInfeasibleStatus;
   const handleDiagnoseError = async () => {
+    if (props.disabled || aiStatus === "running") return;
     await runOptimizationDiagnosis(props.scenario.id, rawFailureMessage);
   }
 
@@ -339,6 +340,7 @@ const handleRowFilter = (row: string) => {
 }
 
 const handleNewInfrastructureOverride = () => {
+  if (props.disabled) return;
   window.scrollTo(0, document.body.scrollHeight);
   setNewInfrastructureOverrideRow(true);
  }
@@ -372,7 +374,7 @@ const handleNewInfrastructureOverride = () => {
       */
         else if(category === "Network Diagram"){
           return (
-              <NetworkDiagram scenario={props.scenario} type={"output"} syncScenarioData={syncScenarioData}></NetworkDiagram>
+              <NetworkDiagram scenario={props.scenario} type={"output"} syncScenarioData={syncScenarioData} disabled={Boolean(props.disabled)}></NetworkDiagram>
           )
         }
       /*
@@ -393,6 +395,7 @@ const handleNewInfrastructureOverride = () => {
               <DataTable 
                 key={category}
                 section="output"
+                disabled={Boolean(props.disabled)}
                 scenario={props.scenario}
                 setScenario={setScenario}
                 columnNodesMapping={columnNodesMapping}
@@ -416,7 +419,7 @@ const handleNewInfrastructureOverride = () => {
               {
                 category === "vb_y_overview_dict" ? 
                 
-                <Button style={styles.newOverrideButton} variant="contained" onClick={handleNewInfrastructureOverride}>
+                <Button style={styles.newOverrideButton} variant="contained" disabled={Boolean(props.disabled)} onClick={handleNewInfrastructureOverride}>
                   + Add infrastructure override
                 </Button> 
                 
@@ -479,6 +482,7 @@ const handleNewInfrastructureOverride = () => {
 }
 
   const resetOverrides = () => {
+    if (props.disabled) return;
     console.log('resetting overrides')
     let tempScenario = {...scenario}
     tempScenario.override_values = {
@@ -504,7 +508,7 @@ const handleNewInfrastructureOverride = () => {
           if(Object.keys(scenario.optimized_override_values[key]).length > 0) {
             return <>
               <p>Please try increasing optimization runtime or resetting manual overrides.</p>
-              <Button onClick={resetOverrides} variant="contained" style={{backgroundColor: "#6094BC"}} ><RefreshIcon/> &nbsp; Reset Manual Overrides </Button>
+              <Button disabled={Boolean(props.disabled)} onClick={resetOverrides} variant="contained" style={{backgroundColor: "#6094BC"}} ><RefreshIcon/> &nbsp; Reset Manual Overrides </Button>
             </>
           }
       }
@@ -620,7 +624,7 @@ const handleNewInfrastructureOverride = () => {
               variant="outlined"
               style={styles.diagnosisButton}
               startIcon={<AutoAwesomeIcon />}
-              disabled={isDiagnosingError}
+              disabled={Boolean(props.disabled) || aiStatus === "running"}
               onClick={handleDiagnoseError}
             >
               {isDiagnosingError

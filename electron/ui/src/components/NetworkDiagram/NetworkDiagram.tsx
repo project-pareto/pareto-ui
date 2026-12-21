@@ -35,6 +35,7 @@ function DiagramImage({
   scenario,
   type = 'input',
   syncScenarioData,
+  disabled = false,
 }: NetworkDiagramProps): JSX.Element {
   const { port } = useApp();
   const [file, setFile] = useState<File | null>(null);
@@ -75,7 +76,7 @@ function DiagramImage({
   }, [port, type, scenario.id, refresh]);
 
   const handleDelete = async () => {
-    if (pending.current || loading) return;
+    if (disabled || pending.current || loading) return;
     pending.current = true;
     setBusy(true);
     setError(null);
@@ -97,7 +98,7 @@ function DiagramImage({
   };
 
   const handleUpload = async (file: File) => {
-    if (pending.current || loading) return;
+    if (disabled || pending.current || loading) return;
     pending.current = true;
     setBusy(true);
     setError(null);
@@ -147,7 +148,7 @@ function DiagramImage({
             <IconButton
               aria-label="Delete diagram"
               onClick={handleDelete}
-              disabled={busy || loading}
+              disabled={disabled || busy || loading}
             >
               <CloseIcon />
             </IconButton>
@@ -160,7 +161,7 @@ function DiagramImage({
         <FileUploader
           name="file"
           types={['png', 'jpg', 'jpeg']}
-          disabled={busy || loading}
+          disabled={disabled || busy || loading}
           handleChange={handleUpload}
           onTypeError={() => setError('Please choose a valid image file (png, jpg, jpeg).')}
         >
@@ -175,7 +176,7 @@ function DiagramImage({
           >
             <h2 style={{ color: '#9B9B9B' }}>Drag and Drop Network Diagram File</h2>
             <h2 style={{ color: '#9B9B9B' }}>or</h2>
-            <Button disabled={busy || loading} style={{ color: '#0884b4' }} variant="outlined">
+            <Button disabled={disabled || busy || loading} style={{ color: '#0884b4' }} variant="outlined">
               Browse...
             </Button>
             <p>{file?.name ?? ''}</p>

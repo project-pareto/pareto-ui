@@ -6,7 +6,7 @@ import tempfile
 from openpyxl import load_workbook
 from pareto.utilities.get_data import get_display_units
 from app.internal.workbooks.reader import get_data, get_input_lists
-from app.internal.scenarios.input_schema import DEFAULT_UNITS, FORECASTS, NODE_FIELDS, NODE_SETS, flat_table, dimension_count, is_scalar_parameter
+from app.internal.scenarios.input_schema import DEFAULT_UNITS, FORECASTS, NODE_FIELDS, NODE_SETS, RESERVED_PARAMETER_NAMES_LOWER, flat_table, dimension_count, is_scalar_parameter
 
 def read_inputs(path, previous=None, map_data=None):
     sets, parameters, tables = get_data(str(path), *get_input_lists())
@@ -108,13 +108,20 @@ def rename_map_nodes(data, renames):
             node['outgoing_nodes'] = [renames.get(n, n) for n in node.get('outgoing_nodes', [])]
     return result
 
-def write_inputs(data, path, template=None):
+def write_inputs(data, path, template=None, remove_sheets=()):
     """Write exactly these tables, sets and units; replace the workbook atomically."""
     path = Path(path)
     from app.internal.workbooks.excel_api import DEFAULT_TEMPLATE_LOCATION
     source = template or (path if path.exists() else DEFAULT_TEMPLATE_LOCATION)
     wb = load_workbook(source, data_only=True)
     try:
+        protected_sheets = {'TimePeriods', 'CompletionsDemand', 'Units', 'Overview', 'Schematic', 'proprietary_data'}
+        removable = {
+            s for s in (remove_sheets or ())
+            if isinstance(s, str)
+            and s not in protected_sheets
+            and s.lower() not in RESERVED_PARAMETER_NAMES_LOWER
+        }
         entries = {**data.get('df_sets', {}), **data.get('df_parameters', {})}
         # The legacy parent reader also needs these headers for a CP-free network.
         periods = data.get('df_sets', {}).get('TimePeriods', [])
@@ -122,12 +129,15 @@ def write_inputs(data, path, template=None):
         if not demand and periods:
             entries['CompletionsDemand'] = {'CompletionsPads': [], **{t: [] for t in periods}}
         for name, table in entries.items():
-            if name in ('Units', 'proprietary_data'):
+            if name in ('Units', 'proprietary_data') or name in removable:
                 continue
             if is_scalar_parameter(name, table):
                 # Serialize metadata even for a new validation/run workbook;
                 # skipping it would silently substitute the model's defaults.
                 table = {'INDEX': list(table), 'VALUE': list(table.values())}
+            if isinstance(table, dict) and not table:
+                if name not in wb or name in protected_sheets:
+                    continue
             ws = wb[name] if name in wb else wb.create_sheet(name)
             for row in ws.iter_rows(min_row=2):
                 for cell in row:
@@ -145,6 +155,9 @@ def write_inputs(data, path, template=None):
                         ws.cell(row, col).value = None if value == '' else value
             else:
                 raise ValueError(f'{name}: invalid table format.')
+        for sheet_name in removable:
+            if sheet_name in wb and len(wb.sheetnames) > 1:
+                wb.remove(wb[sheet_name])
         units = data.get('units')
         if units:
             ws = wb['Units']

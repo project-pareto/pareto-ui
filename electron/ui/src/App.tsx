@@ -1,7 +1,7 @@
 // src/App.tsx
 import "./App.css";
-import React from "react";
-import { Routes, Route, useNavigate, Navigate } from "react-router-dom";
+import React, { useEffect, useRef } from "react";
+import { Routes, Route, useLocation, useNavigate, Navigate } from "react-router-dom";
 import "@fontsource/roboto/300.css";
 import "@fontsource/roboto/400.css";
 import "@fontsource/roboto/500.css";
@@ -19,17 +19,37 @@ import ModelCompletionBar from "./components/ModelCompletionBar/ModelCompletionB
 import AIPromptStatusBar from "./components/AIPromptStatusBar/AIPromptStatusBar";
 
 import { ScenarioProvider, useScenario } from "./context/ScenarioContext";
-import { AIPromptProvider } from "./context/AIPromptContext";
+import { AIPromptProvider, useOptionalAIPrompt } from "./context/AIPromptContext";
 
 function AppInner(): React.ReactElement {
   const {
     // state
+    scenarios,
     showCompletedOptimization,
 
     // completion bar
     handleCloseFinishedOptimizationDialog,
     goToModelResults,
   } = useScenario();
+  const { isPanelOpen, closePanel, clearConversation } = useOptionalAIPrompt();
+  const location = useLocation();
+  const seenScenarioIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (location.pathname !== "/scenario" && isPanelOpen) {
+      closePanel?.();
+    }
+  }, [location.pathname, isPanelOpen, closePanel]);
+
+  useEffect(() => {
+    const currentIds = new Set(Object.keys(scenarios || {}));
+    seenScenarioIdsRef.current.forEach(prevId => {
+      if (!currentIds.has(prevId)) {
+        clearConversation?.(prevId);
+      }
+    });
+    seenScenarioIdsRef.current = currentIds;
+  }, [scenarios, clearConversation]);
 
   return (
     <ThemeProvider theme={appTheme}>
@@ -83,7 +103,7 @@ function App(): React.ReactElement {
 
   return (
     <ScenarioProvider navigate={navigate}>
-      <AIPromptProvider>
+      <AIPromptProvider defaultAIEnabled={false}>
         <AppInner />
       </AIPromptProvider>
     </ScenarioProvider>
