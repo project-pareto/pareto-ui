@@ -12,7 +12,7 @@ const MapContext = createContext<MapContextValue | undefined>(undefined);
 // Provider component
 export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, handleUpdateScenario }) => {
     const { port } = useApp();
-    const { acceptSavedScenario } = useScenario();
+    const { acceptSavedScenario, runScenarioSave } = useScenario();
     const [ lineData, setLineData ] = useState<MapEditorNode[]>([]);
     const [ nodeData, setNodeData ] = useState<MapEditorNode[]>([]);
     const [networkMapData, setNetworkMapData] = useState<MapContextData>([] as []);
@@ -262,7 +262,11 @@ export const MapProvider: React.FC<MapProviderProps> = ({ children, scenario, ha
         const formData = new FormData();
         formData.append('file', file, file.name);
 
-        acceptSavedScenario(await uploadAdditionalMap(port, formData, scenario?.id, defaultNodeType));
+        if (runScenarioSave && scenario?.id !== undefined) {
+            await runScenarioSave(scenario.id, () => uploadAdditionalMap(port, formData, scenario?.id, defaultNodeType));
+        } else {
+            acceptSavedScenario(await uploadAdditionalMap(port, formData, scenario?.id, defaultNodeType));
+        }
     }
 
     const value: MapContextValue = {

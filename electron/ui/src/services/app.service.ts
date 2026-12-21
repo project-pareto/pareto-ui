@@ -1,6 +1,7 @@
 import type {
     ScenarioResponse, ScenarioListResponse, TaskResponse, CopyScenarioResponse,
     UpdateScenarioRequest, UpdateExcelRequest, RunModelRequest, FillScenarioInputsRequest,
+    SaveCompletionCellsRequest,
     Scenario, ScenarioId, ScenarioValidationResult, ScenarioFillPreview,
 } from '../types';
 import {ApiClientError, requestJson, requestWorkbook, scenarioId} from './apiClient';
@@ -164,6 +165,13 @@ export async function fillScenarioInputs(port: number, id: ScenarioId, payload: 
     const parsedId = scenarioId(id);
     const decode = payload.apply ? scenarioFor(parsedId, true) : fillPreviewFor(payload.revision, payload.value);
     return requestJson<Scenario | ScenarioFillPreview>(`${BACKEND_URL}:${port}/fill_scenario_inputs/${parsedId}`, decode, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+    });
+}
+
+export async function saveCompletionCells(port: number, id: ScenarioId, payload: SaveCompletionCellsRequest): Promise<Scenario> {
+    const parsedId = scenarioId(id);
+    return requestJson<Scenario>(`${BACKEND_URL}:${port}/save_completion_cells/${parsedId}`, scenarioFor(parsedId, true), {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
     });
 }

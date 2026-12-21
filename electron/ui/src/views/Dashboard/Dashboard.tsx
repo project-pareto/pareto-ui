@@ -21,18 +21,98 @@ export default function Dashboard() {
   const { 
     scenarios, scenarioData: scenario, navigateToScenarioList: navigateHome, handleScenarioUpdate: updateScenario,
     handleEditScenarioName, section, category, handleSetSection,
-    handleSetCategory, appState, backgroundTasks, syncScenarioData,
+    handleSetCategory, appState, backgroundTasks, syncScenarioData, acceptSavedScenario, runScenarioSave,
     copyAndRunOptimization, handleUpdateExcel, isSaving, saveError, inputFocus, focusInputIssue,
     startOptimization: handleRunModel, optimizationStart, isStartingOptimization, retryOptimizationStart, dismissOptimizationStart,
+    undoHistory = [],
+    redoHistory = [],
+    canRevertSaved = false,
+    canRedoSaved = false,
+    revertLastSavedChange,
+    redoLastRevertedChange,
+    discardDraftEdits,
+    setHasUnsavedChanges,
   } = useScenario();
   // console.log(scenario)
   
   const [ name, setName ] = useState<string>('')
   const [ openEditName, setOpenEditName ] = useState<boolean>(false)
   const [ inputDataEdited, setInputDataEdited ] = useState<boolean>(false)
+  const [ hasPendingCompletionEdits, setHasPendingCompletionEdits ] = useState<boolean>(false)
+  const [ isReverting, setIsReverting ] = useState<boolean>(false)
+  const [ isRedoing, setIsRedoing ] = useState<boolean>(false)
   const enabledStatusList = ['Optimized','Draft','failure', 'Not Optimized', 'Infeasible']
   const disableOptimize = isStartingOptimization || backgroundTasks.length > 0 || !enabledStatusList.includes(scenario?.results?.status);
   const showSidebar = section === 0 || (section === 2 && !optimizationStart && scenario?.results?.status?.includes('Optimized'));
+
+  const hasRunningOptimization = Boolean(
+    scenario && backgroundTasks.some(t => String(t) === String(scenario.id)),
+  );
+  const isOptimizationBusy = Boolean(isStartingOptimization || hasRunningOptimization);
+  const latestUndoEntry = undoHistory.length > 0 ? undoHistory[undoHistory.length - 1] : null;
+  const latestRedoEntry = redoHistory.length > 0 ? redoHistory[redoHistory.length - 1] : null;
+
+  const confirmDiscardCompletionEdits = () => {
+    if (!hasPendingCompletionEdits) return true;
+    if (!window.confirm('You have unsaved inline edits. Discard them and leave?')) return false;
+    setHasPendingCompletionEdits(false);
+    return true;
+  };
+
+  const handleRevertManualEdits = () => {
+    setInputDataEdited(false);
+    if (discardDraftEdits) {
+      discardDraftEdits(scenario?.id);
+    } else {
+      syncScenarioData();
+    }
+  };
+
+  const handleGlobalRevert = async () => {
+    if (inputDataEdited) {
+      handleRevertManualEdits();
+      return;
+    }
+    if (!scenario || hasPendingCompletionEdits || isReverting || isRedoing || isSaving || isOptimizationBusy || !canRevertSaved) {
+      return;
+    }
+    setIsReverting(true);
+    try {
+      const reverted = await revertLastSavedChange?.(scenario.id);
+      if (reverted) setInputDataEdited(false);
+    } finally {
+      setIsReverting(false);
+    }
+  };
+
+  const handleRedoSaved = async () => {
+    if (!scenario || inputDataEdited || hasPendingCompletionEdits || isReverting || isRedoing || isSaving || isOptimizationBusy || !canRedoSaved) {
+      return;
+    }
+    setIsRedoing(true);
+    try {
+      const redone = await redoLastRevertedChange?.(scenario.id);
+      if (redone) setInputDataEdited(false);
+    } finally {
+      setIsRedoing(false);
+    }
+  };
+
+  const revertBlocked = Boolean(!scenario || isSaving || isReverting || isRedoing || isOptimizationBusy);
+  const canGlobalRevert = !revertBlocked && (inputDataEdited || (!hasPendingCompletionEdits && Boolean(canRevertSaved)));
+  const globalRevertLabel = inputDataEdited
+    ? 'Revert unsaved table edits'
+    : hasPendingCompletionEdits
+      ? 'Save or clear inline edits before reverting'
+      : latestUndoEntry
+        ? `Revert: ${latestUndoEntry.label}`
+        : 'No changes to revert';
+  const canGlobalRedo = !revertBlocked && !inputDataEdited && !hasPendingCompletionEdits && Boolean(canRedoSaved);
+  const globalRedoLabel = (inputDataEdited || hasPendingCompletionEdits) && latestRedoEntry
+    ? 'Resolve unsaved edits before redoing'
+    : latestRedoEntry
+      ? `Redo: ${latestRedoEntry.label}`
+      : 'No reverted changes to redo';
 
   const handleOpenEditName = () => setOpenEditName(true);
   const handleCloseEditName = () => setOpenEditName(false);
@@ -42,19 +122,36 @@ export default function Dashboard() {
     TODO: make api call to fetch scenario by ID here.
   */
 
+  useEffect(() => {
+    setHasPendingCompletionEdits(false);
+  }, [scenario?.id]);
+
+  useEffect(() => {
+    setHasUnsavedChanges?.(inputDataEdited || hasPendingCompletionEdits);
+  }, [inputDataEdited, hasPendingCompletionEdits, setHasUnsavedChanges]);
+
+  useEffect(() => {
+    return () => {
+      setHasUnsavedChanges?.(false);
+    };
+  }, [setHasUnsavedChanges]);
+
   useEffect(()=>{
     try {
       if(!scenario) {
         navigateHome()
       } else {
-        setInputDataEdited(false)
         setName(scenario.name)
       }
     }
     catch (e){
       console.error('unable to set scenario name: ',e)
     }
-  }, [scenario]);
+  }, [scenario, navigateHome]);
+
+  useEffect(() => {
+    setInputDataEdited(false);
+  }, [scenario?.id, scenario?.input_revision]);
 
    const styles = {
     shiftTextLeft: {
@@ -79,12 +176,22 @@ export default function Dashboard() {
     handleEditScenarioName(name, scenario.id, true)
     setOpenEditName(false)
   }
+
+  const handleGuardedSetSection = (nextSection: number) => {
+    if (nextSection !== section && !confirmDiscardCompletionEdits()) return;
+    handleSetSection(nextSection);
+  };
+
+  const handleGuardedSetCategory = (nextCategory: string) => {
+    if (nextCategory !== category && !confirmDiscardCompletionEdits()) return;
+    handleSetCategory(nextCategory);
+  };
   
   return (
     <MapProvider scenario={scenario} handleUpdateScenario={updateScenario}>
       <ProcessToolbar 
         hasOptimizationStart={!!optimizationStart}
-        handleSelection={handleSetSection} 
+        handleSelection={handleGuardedSetSection} 
         selected={section} 
         scenario={scenario}
         category={category} 
@@ -92,11 +199,23 @@ export default function Dashboard() {
         handleUpdateExcel={handleUpdateExcel}
         setInputDataEdited={setInputDataEdited}
         syncScenarioData={syncScenarioData}
+        canRevert={canGlobalRevert}
+        revertLabel={globalRevertLabel}
+        isReverting={isReverting}
+        onRevert={handleGlobalRevert}
+        canRedo={canGlobalRedo}
+        redoLabel={globalRedoLabel}
+        isRedoing={isRedoing}
+        onRedo={handleRedoSaved}
+        undoHistory={undoHistory}
+        redoHistory={redoHistory}
+        hasPendingCompletionEdits={hasPendingCompletionEdits}
+        onDiscardManualEdits={handleRevertManualEdits}
       >
       </ProcessToolbar>
       {showSidebar &&
         <Sidebar 
-          handleSetCategory={handleSetCategory} 
+          handleSetCategory={handleGuardedSetCategory} 
           scenario={scenario} 
           section={section} 
           category={category} 
@@ -129,7 +248,11 @@ export default function Dashboard() {
         <b id='scenarioTitle' >
         {(scenario && section===0) && 
         <p>{scenario.name}
-        <IconButton onClick={handleOpenEditName} style={{fontSize:"15px", zIndex:'0'}} disabled={enabledStatusList.includes(scenario.results.status) ? false : true}>
+        <IconButton
+          onClick={handleOpenEditName}
+          style={{fontSize:"15px", zIndex:'0'}}
+          disabled={!enabledStatusList.includes(scenario.results.status) || inputDataEdited || hasPendingCompletionEdits || isSaving}
+        >
           <EditIcon fontSize='inherit'/>
         </IconButton>
         </p>
@@ -140,10 +263,23 @@ export default function Dashboard() {
       <Grid item xs={4}>
       </Grid>
       <Grid item xs={12}>
-      {saveError && <Alert severity="error" action={<Button disabled={isSaving} onClick={syncScenarioData}>Reload saved inputs</Button>}>{saveError}</Alert>}
+      {saveError && <Alert severity="error" action={<Button disabled={isSaving} onClick={() => { setInputDataEdited(false); syncScenarioData(); }}>Reload saved inputs</Button>}>{saveError}</Alert>}
       {isSaving && <Alert severity="info">Saving scenario…</Alert>}
-      {(scenario && section === 0 && category === 'Complete Scenario Inputs') && <ScenarioCompletion scenario={scenario}
-        disabled={inputDataEdited || isSaving || !!saveError || isStartingOptimization || backgroundTasks.includes(scenario.id)} onSelect={focusInputIssue} />}
+      {(scenario && section === 0 && category === 'Complete Scenario Inputs') && (
+        <ScenarioCompletion
+          scenario={scenario}
+          disabled={
+            inputDataEdited ||
+            !!saveError ||
+            isStartingOptimization ||
+            backgroundTasks.some(t => String(t) === String(scenario.id))
+          }
+          onSelect={focusInputIssue}
+          onAdvance={() => handleSetSection(1)}
+          syncScenarioData={syncScenarioData}
+          onPendingInlineEditsChange={setHasPendingCompletionEdits}
+        />
+      )}
       {(scenario && section===0 && category !== 'Complete Scenario Inputs') &&
         <DataInput 
           handleUpdateExcel={handleUpdateExcel} 
@@ -163,7 +299,7 @@ export default function Dashboard() {
           updateScenario={updateScenario}
           handleRunModel={handleRunModel}
           backgroundTasks={backgroundTasks} 
-          disabled={disableOptimize}
+          disabled={disableOptimize || inputDataEdited || hasPendingCompletionEdits}
           saving={isSaving || !!saveError}
         />
       }
@@ -190,10 +326,13 @@ export default function Dashboard() {
       </Grid>
     </Grid>
     <Bottombar
-      saving={isSaving || !!saveError || isStartingOptimization}
+      saving={isSaving || !!saveError || isStartingOptimization || hasPendingCompletionEdits}
+      acceptSavedScenario={acceptSavedScenario}
+      runScenarioSave={runScenarioSave}
+      onDiscardManualEdits={handleRevertManualEdits}
       focusInputIssue={focusInputIssue}
-      handleSelection={handleSetSection} 
-      handleSetCategory={handleSetCategory}
+      handleSelection={handleGuardedSetSection} 
+      handleSetCategory={handleGuardedSetCategory}
       section={section} 
       backgroundTasks={backgroundTasks} 
       scenario={scenario} 

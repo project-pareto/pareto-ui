@@ -215,3 +215,234 @@ test('a delayed reload cannot discard an edit made after the request', async () 
   await acknowledge(0);
   expect(context.scenarioData.optimization.runtime).toBe(100);
 });
+
+test('selecting a missing or deleted scenario bails out without crashing', () => {
+  expect(() => {
+    act(() => context.handleScenarioSelection(999));
+  }).not.toThrow();
+  expect(context.scenarioData).toBeNull();
+});
+
+test('acceptSavedScenario advances saveRequests so an in-flight syncScenarioData cannot clobber it', async () => {
+  let resolveReload: (response: unknown) => void;
+  (global.fetch as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { resolveReload = resolve; }));
+  act(() => context.syncScenarioData());
+  const externallySaved = {
+    ...copyScenario(initial),
+    input_revision: 'r-external',
+    optimization: { ...initial.optimization, runtime: 450 },
+  };
+  act(() => context.acceptSavedScenario(externallySaved));
+  await act(async () => resolveReload({ ok: true, status: 200, json: async () => ({ data: { 1: copyScenario(initial) } }) }));
+  expect(context.scenarioData.input_revision).toBe('r-external');
+  expect(context.scenarioData.optimization.runtime).toBe(450);
+});
+
+test('buildRestoredScenario preserves Optimized status when undoing an override edit', () => {
+  const { buildRestoredScenario, extractUndoSnapshot } = require('../utils/scenarioHistory');
+  const baseOptimized = {
+    ...copyScenario(initial),
+    input_revision: 'rev-override-2',
+    override_values: { vb_y_overview_dict: { a: { variable: 'vb_y_Pipeline_dict', indexes: ['P1', 'N1', 'D1'], value: 1 } } },
+    results: { status: 'Optimized', input_revision: 'rev-opt-0', data: {} },
+  };
+  const prevOptimized = {
+    ...copyScenario(initial),
+    input_revision: 'rev-override-1',
+    override_values: { vb_y_overview_dict: {} },
+    results: { status: 'Optimized', input_revision: 'rev-opt-0', data: {} },
+  };
+  const entry = {
+    id: 'undo-1',
+    label: 'Updated model overrides',
+    source: 'user' as const,
+    timestamp: '2026-12-17T00:00:00Z',
+    snapshot: extractUndoSnapshot(prevOptimized),
+  };
+  const { restored, modelInputsChanged } = buildRestoredScenario(baseOptimized, entry);
+  expect(modelInputsChanged).toBe(true);
+  expect(restored.results.status).toBe('Optimized');
+});
+
+test('non-optimistic handleScenarioUpdate failure preserves baseline and allows retry', async () => {
+  const snapshot = copyScenario(context.scenarioData);
+  snapshot.data_input.df_parameters.PadRates.T01 = [250];
+  let result: boolean | undefined;
+  await act(async () => {
+    const promise = context.handleScenarioUpdate(snapshot, false, 'json', { optimistic: false });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    expect(context.scenarioData.data_input.df_parameters.PadRates.T01).toEqual([100]);
+    pending[0].resolve({ ok: false, status: 500, json: async () => ({ detail: 'Backend failed' }) });
+    result = await promise;
+  });
+  expect(result).toBe(false);
+  expect(context.scenarioData.data_input.df_parameters.PadRates.T01).toEqual([100]);
+  expect(context.saveError).toMatch(/Backend failed/i);
+
+  act(() => context.clearTransientSaveError?.(1));
+  expect(context.saveError).toBeNull();
+
+  let retryResult: boolean | undefined;
+  await act(async () => {
+    const retryPromise = context.handleScenarioUpdate(snapshot, false, 'json', { optimistic: false });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    const saved = copyScenario(snapshot);
+    saved.input_revision = 'r1';
+    pending[1].resolve({ ok: true, status: 200, json: async () => ({ data: saved }) });
+    retryResult = await retryPromise;
+  });
+  expect(retryResult).toBe(true);
+  expect(context.saveError).toBeNull();
+  expect(context.scenarioData.data_input.df_parameters.PadRates.T01).toEqual([250]);
+});
+
+test('acceptSavedScenario ignores deleted scenarios and runScenarioSave serializes behind queued edits', async () => {
+  const order: string[] = [];
+  let resolveDirect!: (value: any) => void;
+  const directPromise = new Promise<any>(resolve => { resolveDirect = resolve; });
+
+  let save1Promise!: Promise<boolean>;
+  let directSavePromise!: Promise<any>;
+  act(() => {
+    const snap = copyScenario(context.scenarioData);
+    snap.optimization.runtime = 500;
+    save1Promise = context.handleScenarioUpdate(snap);
+    directSavePromise = context.runScenarioSave!(1, async () => {
+      order.push('direct-start');
+      const res = await directPromise;
+      order.push('direct-end');
+      return res;
+    });
+  });
+
+  await waitFor(() => expect(pending).toHaveLength(1));
+  expect(order).toEqual([]);
+
+  await act(async () => {
+    const saved1 = copyScenario(pending[0].sent);
+    saved1.input_revision = 'r1';
+    pending[0].resolve({ ok: true, status: 200, json: async () => ({ data: saved1 }) });
+    await save1Promise;
+  });
+
+  await waitFor(() => expect(order).toEqual(['direct-start']));
+  await act(async () => {
+    const saved2 = copyScenario(context.scenarioData);
+    saved2.input_revision = 'r2';
+    saved2.optimization.runtime = 300;
+    resolveDirect(saved2);
+    await directSavePromise;
+  });
+  expect(context.scenarioData.input_revision).toBe('r2');
+  expect(context.scenarioData.optimization.runtime).toBe(300);
+
+  (global.fetch as jest.Mock).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    json: async () => ({ data: {} }),
+  });
+  await act(async () => {
+    await context.handleDeleteScenario(1);
+  });
+  expect(context.scenarios[1]).toBeUndefined();
+
+  act(() => {
+    context.acceptSavedScenario({ ...copyScenario(initial), id: 1, input_revision: 'r-ghost' });
+  });
+  expect(context.scenarios[1]).toBeUndefined();
+});
+
+test('goToModelResults respects hasUnsavedChanges via window.confirm', async () => {
+  const { fetchScenario } = require('../services/app.service');
+  const scenario2 = {
+    ...copyScenario(initial),
+    id: 2,
+    name: 'Other scenario',
+    results: { status: 'Optimized', data: {} },
+  };
+  (fetchScenario as jest.Mock).mockResolvedValue(scenario2);
+  const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+  act(() => {
+    context.setScenarios(prev => ({ ...prev, 2: scenario2 }));
+    context.addTask(2);
+  });
+  await waitFor(() => expect(context.lastCompletedScenario).toBe(2));
+
+  act(() => context.setHasUnsavedChanges(true));
+  act(() => context.goToModelResults());
+  expect(confirmSpy).toHaveBeenCalledTimes(1);
+  expect(context.scenarioData.id).toBe(1);
+
+  act(() => context.goToModelResults());
+  expect(confirmSpy).toHaveBeenCalledTimes(2);
+  expect(context.scenarioData.id).toBe(2);
+  confirmSpy.mockRestore();
+});
+
+test('buildRestoredScenario prefers cachedOptimized over polluted base.results and clears optimized_override_values', () => {
+  const { buildRestoredScenario, extractUndoSnapshot } = require('../utils/scenarioHistory');
+  const baseWithPollutedResults = {
+    ...copyScenario(initial),
+    input_revision: 'rev-override-2',
+    override_values: { vb_y_overview_dict: { a: { value: 1 } } },
+    optimized_override_values: { vb_y_overview_dict: { stale: true } },
+    results: { status: 'Optimized', input_revision: 'rev-opt-0', data: { vb_y_overview_dict: [{ polluted: true }] } },
+  };
+  const prevOptimized = {
+    ...copyScenario(initial),
+    input_revision: 'rev-opt-0',
+    override_values: { vb_y_overview_dict: {} },
+    results: { status: 'Optimized', input_revision: 'rev-opt-0', data: {} },
+  };
+  const entry = {
+    id: 'undo-2',
+    label: 'Updated model overrides',
+    source: 'user' as const,
+    timestamp: '2026-12-21T00:00:00Z',
+    snapshot: extractUndoSnapshot(prevOptimized),
+  };
+  const cachedOptimized = {
+    input_revision: 'rev-opt-0',
+    results: { status: 'Optimized', input_revision: 'rev-opt-0', data: { vb_y_overview_dict: [] } },
+  };
+  const { restored, modelInputsChanged } = buildRestoredScenario(baseWithPollutedResults, entry, cachedOptimized);
+  expect(modelInputsChanged).toBe(true);
+  expect(restored.results.data).toEqual({ vb_y_overview_dict: [] });
+  expect('optimized_override_values' in restored).toBe(false);
+});
+
+test('clearTransientSaveError preserves failed optimistic saveError and runScenarioSave blocks stale syncScenarioData', async () => {
+  // 1. In-flight syncScenarioData started before runScenarioSave must not clobber it.
+  let resolveReload!: (response: unknown) => void;
+  (global.fetch as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { resolveReload = resolve; }));
+  act(() => context.syncScenarioData());
+
+  let resolveDirect!: (value: any) => void;
+  let directPromise!: Promise<any>;
+  act(() => {
+    directPromise = context.runScenarioSave!(1, () => new Promise(resolve => { resolveDirect = resolve; }));
+  });
+  await waitFor(() => expect(resolveDirect).toBeDefined());
+  await act(async () => {
+    resolveReload({ ok: true, status: 200, json: async () => ({ data: { 1: { ...copyScenario(initial), input_revision: 'r-stale' } } }) });
+    resolveDirect({ ...copyScenario(initial), input_revision: 'r-fresh', optimization: { ...initial.optimization, runtime: 321 } });
+    await directPromise;
+  });
+  expect(context.scenarioData.input_revision).toBe('r-fresh');
+  expect(context.scenarioData.optimization.runtime).toBe(321);
+
+  // 2. Failed optimistic save sets failedSaves; clearTransientSaveError must not wipe saveError.
+  let optPromise!: Promise<boolean>;
+  await act(async () => {
+    const snap = copyScenario(context.scenarioData);
+    snap.optimization.runtime = 111;
+    optPromise = context.handleScenarioUpdate(snap);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].resolve({ ok: false, status: 500, json: async () => ({ detail: 'Optimistic failed' }) });
+    await optPromise;
+  });
+  expect(context.saveError).toMatch(/Optimistic failed/i);
+  act(() => context.clearTransientSaveError?.(1));
+  expect(context.saveError).toMatch(/Optimistic failed/i);
+});

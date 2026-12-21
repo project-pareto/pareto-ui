@@ -1,6 +1,6 @@
 // src/ScenarioContext.tsx
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { AppState, AppAction, Scenario, ScenarioMap, ValidationIssue, ParameterTable, ScenarioPropagation, OptimizationStart } from "../types";
+import type { AppState, AppAction, Scenario, ScenarioMap, ScenarioUndoEntry, ValidationIssue, ParameterTable, ScenarioPropagation, OptimizationStart } from "../types";
 import {
   updateScenario,
   updateExcel,
@@ -15,6 +15,9 @@ import { useApp } from "../AppContext";
 import {applyScenarioEdits, copyScenario as copyInputs, scenarioEdits, ScenarioEdit} from '../scenarioEdits';
 import {ApiClientError} from '../services/apiClient';
 import {COMPLETED_STATES, isRunStatus, RUNNING_STATES} from '../services/contracts/workflow';
+import { CategoryNames } from '../util';
+import { inferUndoLabel } from '../utils/scenarioHistory';
+import { useScenarioHistory, type ScenarioHistoryActions } from '../hooks/useScenarioHistory';
 
 type NavigateFn = (to: string, opts?: { replace?: boolean }) => void;
 
@@ -43,8 +46,26 @@ export interface ScenarioContextValue {
   retryOptimizationStart: () => Promise<void>;
   dismissOptimizationStart: () => void;
   acceptSavedScenario: (scenario: Scenario) => void;
+  runScenarioSave?: (
+    id: string | number,
+    work: () => Promise<Scenario | null | undefined>,
+    options?: { defaultLabel?: string; source?: 'user' | 'ai' },
+  ) => Promise<Scenario | null>;
   inputFocus: ValidationIssue | null;
   focusInputIssue: (issue: ValidationIssue) => void;
+  undoHistory: ScenarioUndoEntry[];
+  redoHistory: ScenarioUndoEntry[];
+  canRevertSaved: boolean;
+  canRedoSaved: boolean;
+  getLatestUndoEntry: (id?: string | number) => ScenarioUndoEntry | null;
+  getLatestRedoEntry: (id?: string | number) => ScenarioUndoEntry | null;
+  revertLastSavedChange: (id?: string | number) => Promise<ScenarioUndoEntry | null>;
+  redoLastRevertedChange: (id?: string | number) => Promise<ScenarioUndoEntry | null>;
+  discardDraftEdits: (id?: string | number) => void;
+  markNextSaveMeta: (id: string | number, meta: { label: string; source: 'user' | 'ai' }) => void;
+  clearTransientSaveError?: (id?: string | number) => void;
+  hasUnsavedChanges: boolean;
+  setHasUnsavedChanges: (dirty: boolean) => void;
 
   // setters
   setScenarios: React.Dispatch<React.SetStateAction<ScenarioMap>>;
@@ -55,7 +76,12 @@ export interface ScenarioContextValue {
   navigateToScenarioList: () => void;
   handleScenarioSelection: (scenario: string | number) => void;
   handleNewScenario: (data: Scenario) => void;
-  handleScenarioUpdate: (updatedScenario: Scenario, keepOptimized?: boolean, propagateChanges?: ScenarioPropagation) => Promise<boolean>;
+  handleScenarioUpdate: (
+    updatedScenario: Scenario,
+    keepOptimized?: boolean,
+    propagateChanges?: ScenarioPropagation,
+    options?: { optimistic?: boolean },
+  ) => Promise<boolean>;
   handleSetSection: (section: number) => void;
   handleSetCategory: (category: string) => void;
   handleEditScenarioName: (newName: string, id: string | number, updateScenarioData?: boolean) => void;
@@ -87,6 +113,13 @@ interface ScenarioProviderProps {
 export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, navigate }) => {
   const { port } = useApp();
   const [pendingSaves, setPendingSaves] = useState(0);
+  const pendingSavesRef = useRef(0);
+  const [hasUnsavedChanges, setHasUnsavedChangesState] = useState(false);
+  const hasUnsavedChangesRef = useRef(false);
+  const setHasUnsavedChanges = (dirty: boolean) => {
+    hasUnsavedChangesRef.current = dirty;
+    setHasUnsavedChangesState(dirty);
+  };
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const saveRequests = useRef(0);
@@ -115,17 +148,29 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
       handleSetSection(1);
       return;
     }
+    sectionRef.current = 0;
     setSection(0);
     setCategory(target);
-    setAppState(previous => ({...previous, section: 0, category: {...previous?.category, 0: target}} as AppState));
+    setAppState(previous => {
+      const baseCategories: Record<number, string | null> = {
+        0: "Input Summary",
+        1: null,
+        2: "Dashboard",
+        ...(previous?.category || {}),
+      };
+      baseCategories[0] = target;
+      const next: AppState = { section: 0, category: baseCategories };
+      appStateRef.current = next;
+      return next;
+    });
   };
   const publishDraft = (draft: Scenario) => {
     // Keep an independent baseline even when a form mutates its scenario prop.
     drafts.current[String(draft.id)] = copyInputs(draft);
-    setScenarios(previous => ({...previous, [draft.id]: draft}));
+    setScenarios(previous => ({...previous, [draft.id]: copyInputs(draft)}));
     setScenarioData(previous => String(previous?.id) === String(draft.id) ? draft : previous);
   };
-  const acceptSavedScenario = (saved: Scenario) => {
+  const applyServerScenario = (saved: Scenario) => {
     const id = String(saved.id);
     savedScenarios.current[id] = copyInputs(saved);
     const draft = (pendingEdits.current[id] || []).reduce(
@@ -133,7 +178,17 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
     publishDraft(draft);
     if (selectedId.current === id) setSaveError(failedSaves.current.get(id) || null);
   };
+  const acceptSavedScenario = (saved: Scenario) => {
+    const id = String(saved.id);
+    if (!savedScenarios.current[id]) return;
+    saveRequests.current += 1;
+    const prevSaved = savedScenarios.current[id];
+    const pendingMeta = history.consumeNextSaveMeta(id);
+    history.recordSavedChange(id, prevSaved, saved, pendingMeta);
+    applyServerScenario(saved);
+  };
   const enqueueSave = (id: string, work: () => Promise<void>): Promise<boolean> => {
+    pendingSavesRef.current += 1;
     setPendingSaves(count => count + 1);
     const request = saveQueue.current.then(async () => {
       try {
@@ -143,28 +198,90 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
         if (selectedId.current === id) setSaveError(error instanceof Error ? error.message : 'Unable to save scenario. Your changes have not been saved.');
         return false;
       } finally {
-        setPendingSaves(count => count - 1);
+        pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+        setPendingSaves(count => Math.max(0, count - 1));
       }
     });
     saveQueue.current = request;
     return request;
   };
-  const queueScenarioEdit = (base: Scenario, edits: ScenarioEdit[], send: (current: Scenario) => Promise<Scenario>): Promise<boolean> => {
+  const runScenarioSave = (
+    id: string | number,
+    work: () => Promise<Scenario | null | undefined>,
+    options?: { defaultLabel?: string; source?: 'user' | 'ai' },
+  ): Promise<Scenario | null> => {
+    const idStr = String(id);
+    saveRequests.current += 1;
+    const capturedMeta = history.consumeNextSaveMeta(idStr);
+    pendingSavesRef.current += 1;
+    setPendingSaves(count => count + 1);
+    const request = saveQueue.current.then(async () => {
+      try {
+        if (!savedScenarios.current[idStr]) return null;
+        if (failedSaves.current.has(idStr)) {
+          throw new Error('A previous save failed. Reload saved inputs before making more changes.');
+        }
+        const prevSaved = copyInputs(savedScenarios.current[idStr]);
+        const saved = await work();
+        if (!saved || !savedScenarios.current[idStr]) return null;
+        history.recordSavedChange(idStr, prevSaved, saved, {
+          label: capturedMeta?.label || options?.defaultLabel,
+          source: capturedMeta?.source || options?.source,
+        });
+        applyServerScenario(saved);
+        return saved;
+      } finally {
+        pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+        setPendingSaves(count => Math.max(0, count - 1));
+      }
+    });
+    saveQueue.current = request.then(() => undefined, () => undefined);
+    return request;
+  };
+  const queueScenarioEdit = (
+    base: Scenario,
+    edits: ScenarioEdit[],
+    send: (current: Scenario) => Promise<Scenario>,
+    options?: { skipUndo?: boolean; defaultLabel?: string; source?: 'user' | 'ai'; optimistic?: boolean },
+  ): Promise<boolean> => {
     saveRequests.current += 1;
     const id = String(base.id);
+    const optimistic = options?.optimistic !== false;
     if (!savedScenarios.current[id]) savedScenarios.current[id] = copyInputs(base);
+    const capturedMeta = history.consumeNextSaveMeta(id);
     const pending = {edits};
-    pendingEdits.current[id] = [...(pendingEdits.current[id] || []), pending];
-    publishDraft(applyScenarioEdits(base, edits));
+    if (optimistic) {
+      pendingEdits.current[id] = [...(pendingEdits.current[id] || []), pending];
+      publishDraft(applyScenarioEdits(base, edits));
+    }
     return enqueueSave(id, async () => {
+      if (!savedScenarios.current[id]) {
+        if (optimistic && pendingEdits.current[id]) {
+          pendingEdits.current[id] = pendingEdits.current[id].filter(item => item !== pending);
+        }
+        return;
+      }
       if (failedSaves.current.has(id)) throw new Error('A previous save failed. Reload saved inputs before making more changes.');
+      if (!optimistic && selectedId.current === id) setSaveError(null);
+      const prevSaved = copyInputs(savedScenarios.current[id]);
       try {
         const saved = await send(applyScenarioEdits(savedScenarios.current[id], edits));
-        pendingEdits.current[id] = pendingEdits.current[id].filter(item => item !== pending);
-        acceptSavedScenario(saved);
+        if (optimistic && pendingEdits.current[id]) {
+          pendingEdits.current[id] = pendingEdits.current[id].filter(item => item !== pending);
+        }
+        if (!savedScenarios.current[id]) return;
+        if (!options?.skipUndo && prevSaved) {
+          history.recordSavedChange(id, prevSaved, saved, {
+            label: capturedMeta?.label || options?.defaultLabel,
+            source: capturedMeta?.source || options?.source,
+          });
+        }
+        applyServerScenario(saved);
       } catch (error) {
-        // Keep unsaved edits visible, but do not let later requests hide a failed save.
-        failedSaves.current.set(id, error instanceof Error ? error.message : 'Unable to save scenario. Reload saved inputs before making more changes.');
+        if (optimistic && savedScenarios.current[id]) {
+          // Keep unsaved edits visible, but do not let later requests hide a failed save.
+          failedSaves.current.set(id, error instanceof Error ? error.message : 'Unable to save scenario. Reload saved inputs before making more changes.');
+        }
         throw error;
       }
     });
@@ -191,22 +308,41 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
   const INITIAL_STATES = useMemo(() => ["Draft", "Incomplete"], []);
   const sectionRef = useRef(section);
   sectionRef.current = section;
+  const appStateRef = useRef<AppState | null>(appState);
+  appStateRef.current = appState;
+  const historyActionsRef = useRef<ScenarioHistoryActions | null>(null);
+  const history = useScenarioHistory({
+    port,
+    selectedId,
+    sectionRef,
+    pendingSavesRef,
+    savedScenarios,
+    drafts,
+    pendingEdits,
+    failedSaves,
+    activeTasks,
+    starts,
+    actionsRef: historyActionsRef,
+  });
 
   // ---- helper function for updating the state of the app (category, section...) ----
   const updateAppState = (action: AppAction, index?: string | number): void => {
     if (action.action === "select") {
       let tempSection: number;
       let tempCategory: Record<number, string | null>;
-      const status = scenarios[index!].results.status;
+      const status = (scenarios[index!] || savedScenarios.current[String(index)])?.results?.status || 'Draft';
 
-      if (appState) {
-        if (INITIAL_STATES.includes(status) && appState.section === 2) {
+      if (appStateRef.current) {
+        if (INITIAL_STATES.includes(status) && appStateRef.current.section === 2) {
           tempSection = 0;
-          tempCategory = appState.category;
+          tempCategory = { ...appStateRef.current.category };
         } else {
-          tempSection = appState.section;
-          tempCategory = status === "Draft" ? appState.category : { 0: "Input Summary", 1: null, 2: "Dashboard" };
+          tempSection = appStateRef.current.section;
+          tempCategory = status === "Draft" ? { ...appStateRef.current.category } : { 0: "Input Summary", 1: null, 2: "Dashboard" };
         }
+        const tempState = { section: tempSection, category: tempCategory };
+        appStateRef.current = tempState;
+        setAppState(tempState);
       } else {
         if (COMPLETED_STATES.includes(status) || RUNNING_STATES.includes(status)) {
           tempSection = 2;
@@ -215,27 +351,46 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
         }
         tempCategory = { 0: "Input Summary", 1: null, 2: "Dashboard" };
         const tempState = { section: tempSection, category: tempCategory };
+        appStateRef.current = tempState;
         setAppState(tempState);
       }
 
+      sectionRef.current = tempSection;
       setSection(tempSection);
       setCategory(tempCategory[tempSection]);
     } else if (action.action === "new") {
       const tempSection = 0;
       const tempCategory = { 0: "Input Summary", 1: null, 2: "Dashboard" };
       const tempState = { section: tempSection, category: tempCategory };
+      sectionRef.current = tempSection;
+      appStateRef.current = tempState;
       setAppState(tempState);
       setSection(tempSection);
       setCategory(tempCategory[tempSection]);
     } else if (action.action === "section") {
-      const tempState = { ...(appState as AppState) };
-      tempState.section = action.section;
+      const nextCategories = {
+        0: "Input Summary",
+        1: null,
+        2: "Dashboard",
+        ...(appStateRef.current?.category || {}),
+      };
+      const tempState: AppState = { section: action.section, category: nextCategories };
+      sectionRef.current = action.section;
+      appStateRef.current = tempState;
       setAppState(tempState);
       setSection(action.section);
-      setCategory(tempState.category[action.section]);
+      setCategory(nextCategories[action.section]);
     } else if (action.action === "category") {
-      const tempState = { ...(appState as AppState) };
-      tempState.category[section] = action.category;
+      const targetSection = sectionRef.current;
+      const nextCategories = {
+        0: "Input Summary",
+        1: null,
+        2: "Dashboard",
+        ...(appStateRef.current?.category || {}),
+        [targetSection]: action.category,
+      };
+      const tempState: AppState = { section: targetSection, category: nextCategories };
+      appStateRef.current = tempState;
       setAppState(tempState);
       setCategory(action.category);
     }
@@ -253,7 +408,22 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
   };
 
   const goToModelResults = (): void => {
-    handleScenarioSelection(lastCompletedScenario!);
+    if (
+      lastCompletedScenario === null ||
+      (!savedScenarios.current[String(lastCompletedScenario)] && !scenarios[lastCompletedScenario])
+    ) {
+      setShowCompletedOptimization(false);
+      setLastCompletedScenario(null);
+      return;
+    }
+    if (
+      String(selectedId.current ?? '') !== String(lastCompletedScenario) &&
+      hasUnsavedChangesRef.current &&
+      !window.confirm('You have unsaved edits. Leave without saving?')
+    ) {
+      return;
+    }
+    handleScenarioSelection(lastCompletedScenario);
     openOptimizationResults();
     setShowCompletedOptimization(false);
   };
@@ -264,7 +434,9 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
 
   const navigateToScenarioList = (): void => {
     selectedId.current = null;
-    navigationVersion.current += 1;
+    const nav = ++navigationVersion.current;
+    const requestVersion = saveRequests.current;
+    setHasUnsavedChanges(false);
     setScenarioData(null);
     setSection(0);
     setCategory(null);
@@ -272,7 +444,19 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
 
     fetchScenarios(port)
       .then((data) => {
-        setScenarios(data.data);
+        if (
+          navigationVersion.current === nav &&
+          saveRequests.current === requestVersion &&
+          pendingSavesRef.current === 0
+        ) {
+          setScenarios(data.data);
+          for (const key of Object.keys(savedScenarios.current)) {
+            if (!Object.prototype.hasOwnProperty.call(data.data, key) && !pendingEdits.current[key]?.length) {
+              delete savedScenarios.current[key];
+              delete drafts.current[key];
+            }
+          }
+        }
       })
       .catch(error => console.error('Unable to refresh scenarios.', error));
 
@@ -280,14 +464,29 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
   };
 
   const handleScenarioSelection = (scenario: string | number): void => {
+    const idStr = String(scenario);
+    if (!pendingEdits.current[idStr]?.length && scenarios[scenario]) {
+      savedScenarios.current[idStr] = copyInputs(scenarios[scenario]);
+    }
+    const cleanBase = savedScenarios.current[idStr] || scenarios[scenario];
+    const existingDraft = pendingEdits.current[idStr]?.length ? drafts.current[idStr] : cleanBase;
+    if (!existingDraft) {
+      selectedId.current = null;
+      setHasUnsavedChanges(false);
+      setInputFocus(null);
+      setScenarioData(null);
+      setScenarioIndex(null);
+      navigate("/scenarios", { replace: true });
+      return;
+    }
     navigationVersion.current += 1;
-    selectedId.current = String(scenario);
+    selectedId.current = idStr;
+    setHasUnsavedChanges(false);
     setInputFocus(null);
     navigate("/scenario", { replace: true });
-    const draft = pendingEdits.current[String(scenario)]?.length ? drafts.current[String(scenario)] : scenarios[scenario];
-    if (!pendingEdits.current[String(scenario)]?.length) savedScenarios.current[String(scenario)] = copyInputs(scenarios[scenario]);
-    drafts.current[String(scenario)] = copyInputs(draft);
-    setSaveError(failedSaves.current.get(String(scenario)) || null);
+    const draft = copyInputs(existingDraft);
+    drafts.current[idStr] = copyInputs(draft);
+    setSaveError(failedSaves.current.get(idStr) || null);
     setScenarioData(draft);
     setScenarioIndex(scenario);
     updateAppState({ action: "select" }, scenario);
@@ -296,25 +495,36 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
   const handleNewScenario = (data: Scenario): void => {
     navigationVersion.current += 1;
     selectedId.current = String(data.id);
+    setHasUnsavedChanges(false);
     savedScenarios.current[String(data.id)] = copyInputs(data);
     drafts.current[String(data.id)] = copyInputs(data);
     const temp = { ...scenarios };
-    temp[data.id] = data;
+    temp[data.id] = copyInputs(data);
     setScenarios(temp);
     setScenarioIndex(data.id);
-    setScenarioData(data);
+    setScenarioData(copyInputs(data));
     updateAppState({ action: "new" }, data.id);
     navigate("/scenario", { replace: true });
   };
 
-  const handleScenarioUpdate = (updatedScenario: Scenario, keepOptimized?: boolean, propagateChanges?: ScenarioPropagation): Promise<boolean> => {
+  const handleScenarioUpdate = (
+    updatedScenario: Scenario,
+    keepOptimized?: boolean,
+    propagateChanges?: ScenarioPropagation,
+    options?: { optimistic?: boolean },
+  ): Promise<boolean> => {
     const snapshot = copyInputs(updatedScenario);
     if (snapshot.results.status === 'Optimized' && !keepOptimized) snapshot.results.status = 'Not Optimized';
     const base = drafts.current[String(snapshot.id)] || scenarios[snapshot.id] || snapshot;
-    return queueScenarioEdit(base, scenarioEdits(base, snapshot), async current => {
-      const body = await updateScenario(port, {updatedScenario: current, propagateChanges});
-      return body.data;
-    });
+    return queueScenarioEdit(
+      base,
+      scenarioEdits(base, snapshot),
+      async current => {
+        const body = await updateScenario(port, {updatedScenario: current, propagateChanges});
+        return body.data;
+      },
+      { defaultLabel: inferUndoLabel(base, snapshot, propagateChanges), optimistic: options?.optimistic },
+    );
   };
 
   const handleEditScenarioName = (newName: string, id: string | number, updateScenarioData?: boolean): void => {
@@ -323,7 +533,18 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
   };
 
   const handleDeleteScenario = async (index: string | number): Promise<void> => {
+    const idStr = String(index);
     const data = await deleteScenario(port, {id: index});
+    history.clearHistoryForScenario(idStr);
+    delete savedScenarios.current[idStr];
+    delete drafts.current[idStr];
+    delete pendingEdits.current[idStr];
+    failedSaves.current.delete(idStr);
+    updateStart(idStr);
+    if (lastCompletedScenario !== null && String(lastCompletedScenario) === idStr) {
+      setShowCompletedOptimization(false);
+      setLastCompletedScenario(null);
+    }
     setScenarios(data.data);
     updateAppState({action: 'delete'}, index);
   };
@@ -332,12 +553,16 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
     const table = copyInputs(updatedTable);
     const base = drafts.current[String(id)] || scenarios[id];
     const edits = [{path: ['data_input', 'df_parameters', tableKey], value: table}];
-    return queueScenarioEdit(base, edits, current => updateExcel(port, {id, tableKey, updatedTable: table,
-      revision: current.input_revision}));
+    return queueScenarioEdit(
+      base,
+      edits,
+      current => updateExcel(port, {id, tableKey, updatedTable: table, revision: current.input_revision}),
+      { defaultLabel: `Saved ${CategoryNames[tableKey] || tableKey}` },
+    );
   };
 
   const syncScenarioData = (): void => {
-    if (pendingSaves > 0) return;
+    if (pendingSavesRef.current > 0) return;
     const id = selectedId.current;
     const navigation = navigationVersion.current;
     const requestVersion = saveRequests.current;
@@ -350,7 +575,7 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
         if (!saved) throw new Error('The saved scenario is no longer available. Your draft has been kept.');
         pendingEdits.current[id] = [];
         failedSaves.current.delete(id);
-        acceptSavedScenario(saved);
+        applyServerScenario(saved);
       })
       .catch(error => {
         if (selectedId.current === id && navigationVersion.current === navigation && saveRequests.current === requestVersion) {
@@ -359,18 +584,50 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
       });
   };
 
+  const clearTransientSaveError = (id?: string | number): void => {
+    const targetId = String(id ?? selectedId.current ?? '');
+    if (!targetId) return;
+    if (!failedSaves.current.has(targetId) && selectedId.current === targetId) {
+      setSaveError(null);
+    }
+  };
+
+  const discardDraftEdits = (id?: string | number): void => {
+    const targetId = String(id ?? selectedId.current ?? '');
+    if (targetId && savedScenarios.current[targetId] && pendingSavesRef.current === 0 && !failedSaves.current.has(targetId)) {
+      pendingEdits.current[targetId] = [];
+      publishDraft(copyInputs(savedScenarios.current[targetId]));
+      return;
+    }
+    syncScenarioData();
+  };
+
+  historyActionsRef.current = { scenarios, queueScenarioEdit, handleSetSection };
+
   const addTask = (id: string | number): void => {
     if (!activeTasks.current.some(task => String(task) === String(id))) updateTasks([...activeTasks.current, id]);
   };
 
   const openOptimizationResults = () => {
+    sectionRef.current = 2;
     setSection(2);
     setCategory('Dashboard');
-    setAppState(previous => ({...previous, section: 2, category: {...previous?.category, 2: 'Dashboard'}} as AppState));
+    setAppState(previous => {
+      const baseCategories: Record<number, string | null> = {
+        0: "Input Summary",
+        1: null,
+        2: "Dashboard",
+        ...(previous?.category || {}),
+      };
+      baseCategories[2] = 'Dashboard';
+      const next: AppState = { section: 2, category: baseCategories };
+      appStateRef.current = next;
+      return next;
+    });
   };
 
   const acceptRun = (scenario: Scenario) => {
-    acceptSavedScenario(scenario);
+    applyServerScenario(scenario);
     if (RUNNING_STATES.includes(scenario.results.status)) addTask(scenario.id);
     updateStart(String(scenario.id));
   };
@@ -391,7 +648,7 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
           const saved = await fetchScenario(port, id);
           if (saved && starts.current[id]?.runId === start.runId && starts.current[id]?.phase === 'rejected') {
             if (error.status === 409 && RUNNING_STATES.includes(saved.results.status)) acceptRun(saved);
-            else acceptSavedScenario(saved);
+            else applyServerScenario(saved);
           }
         } catch { /* The rejection is known even if refreshing its inputs fails. */ }
         return;
@@ -406,7 +663,7 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
     }
   };
 
-  const canStartOptimization = () => !pendingSaves && !saveError && !activeTasks.current.length &&
+  const canStartOptimization = () => !pendingSavesRef.current && !saveError && !activeTasks.current.length &&
     !pendingEdits.current[String(scenarioData?.id)]?.length &&
     !Object.values(starts.current).some(start => start.phase !== 'rejected');
 
@@ -436,7 +693,7 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
     try {
       const body = await copyScenario(port, scenarioData.id, newScenarioName);
       const copied = body.scenarios[body.new_id];
-      acceptSavedScenario(copied);
+      applyServerScenario(copied);
       updateStart(original);
       // Honor navigation made while the copy request was pending.
       if (selectedId.current === original && navigationVersion.current === navigation) {
@@ -465,6 +722,9 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
             for (const key in data.data) {
               const scenario = { ...data.data[key] };
               tempScenarios[key] = scenario;
+              if (!pendingEdits.current[key]?.length && !savedScenarios.current[key]) {
+                savedScenarios.current[key] = copyInputs(scenario);
+              }
 
               if (RUNNING_STATES.includes(scenario.results.status) && !tasks.includes(scenario.id)) {
                 scenario.results.status = "Draft";
@@ -499,7 +759,7 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
           const current = await fetchScenario(port, id);
           if (stopped) return;
           // An unchanged poll must not reload maps or reset their local view state.
-          if (JSON.stringify(savedScenarios.current[String(id)]) !== JSON.stringify(current)) acceptSavedScenario(current);
+          if (JSON.stringify(savedScenarios.current[String(id)]) !== JSON.stringify(current)) applyServerScenario(current);
           if (COMPLETED_STATES.includes(current.results.status)) {
             completed.push(id);
             setLastCompletedScenario(id);
@@ -526,6 +786,19 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backgroundTasks, port]);
 
+  const {
+    undoHistory: currentUndoHistory,
+    redoHistory: currentRedoHistory,
+    canRevertSaved,
+    canRedoSaved,
+  } = history.getCurrentState({
+    scenarioData,
+    pendingSaves,
+    saveError,
+    optimizationStarts,
+    backgroundTasks,
+  });
+
   const value: ScenarioContextValue = {
     scenarioData,
     scenarios,
@@ -546,8 +819,22 @@ export const ScenarioProvider: React.FC<ScenarioProviderProps> = ({ children, na
     retryOptimizationStart,
     dismissOptimizationStart,
     acceptSavedScenario,
+    runScenarioSave,
     inputFocus,
     focusInputIssue,
+    undoHistory: currentUndoHistory,
+    redoHistory: currentRedoHistory,
+    canRevertSaved,
+    canRedoSaved,
+    getLatestUndoEntry: history.getLatestUndoEntry,
+    getLatestRedoEntry: history.getLatestRedoEntry,
+    revertLastSavedChange: history.revertLastSavedChange,
+    redoLastRevertedChange: history.redoLastRevertedChange,
+    discardDraftEdits,
+    markNextSaveMeta: history.markNextSaveMeta,
+    clearTransientSaveError,
+    hasUnsavedChanges,
+    setHasUnsavedChanges,
 
     setScenarios,
     setCompareScenarioIndexes,

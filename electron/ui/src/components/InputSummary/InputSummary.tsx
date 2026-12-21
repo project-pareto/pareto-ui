@@ -19,7 +19,7 @@ export default function InputSummary(props: InputSummaryProps) {
     const [ errorMessage, setErrorMessage ] = useState<string>("")
     const fileTypes = ["xlsx"];
     const { port } = useApp()
-    const { acceptSavedScenario } = useScenario();
+    const { acceptSavedScenario, runScenarioSave } = useScenario();
     const [ sumValues, setSumValues ] = useState<Array<{statistic:string; value:number; units:string}>>([
         {statistic: 'Total Completions Demand', value: 0, units: 'bbl'},
         {statistic: 'Total Produced Water', value: 0, units: 'bbl'},
@@ -181,7 +181,11 @@ export default function InputSummary(props: InputSummaryProps) {
         const formData = new FormData();
         formData.append('file', file, file.name);
         try {
-            acceptSavedScenario(await replaceExcelSheet(port, formData, props.scenario.id))
+            if (runScenarioSave) {
+                await runScenarioSave(props.scenario.id, () => replaceExcelSheet(port, formData, props.scenario.id));
+            } else {
+                acceptSavedScenario(await replaceExcelSheet(port, formData, props.scenario.id))
+            }
         } catch (error) {
             setErrorMessage(error instanceof Error ? error.message : 'Unable to replace input workbook.')
             setShowError(true)

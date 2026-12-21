@@ -663,14 +663,38 @@ class ScenarioHandler:
     @serialized
     def save_inputs(self, scenario):
         self.ensure_editable(scenario['id'])
-        sync_map_fields(scenario['data_input'])
+        previous = self.get_scenario(scenario['id'])
+        prev_data = previous.get('data_input') or {}
+        cur_data = scenario.get('data_input') or {}
+        saved_param_keys = set((cur_data.get('df_parameters') or {}).keys())
+
+        write_data = deepcopy(cur_data)
+        removed_sets = [
+            set_name
+            for set_name in (prev_data.get('df_sets') or {})
+            if set_name not in (cur_data.get('df_sets') or {})
+        ]
+        for set_name in removed_sets:
+            write_data.setdefault('df_sets', {})[set_name] = []
+        removed_params = set()
+        for param_name, param_val in (prev_data.get('df_parameters') or {}).items():
+            if param_name not in saved_param_keys:
+                if param_name != 'Units':
+                    write_data.setdefault('df_parameters', {})[param_name] = {}
+                removed_params.add(param_name)
+
+        sync_map_fields(write_data)
         path = self.get_excelsheet_path(scenario['id'])
         with tempfile.TemporaryDirectory(dir=self.excelsheets_path) as directory:
             staged = Path(directory) / 'inputs.xlsx'
-            write_inputs(scenario['data_input'], staged, template=path)
-            scenario['data_input'] = read_inputs(staged, previous=scenario['data_input'])
+            write_inputs(write_data, staged, template=path, remove_sheets=removed_params | set(removed_sets))
+            reloaded = read_inputs(staged, previous=cur_data)
+            scenario['data_input'] = reloaded
             os.replace(staged, path)
-        if scenario.get('results', {}).get('status') == 'Optimized':
+        if (
+            scenario.get('results', {}).get('status') == 'Optimized'
+            and scenario.get('results', {}).get('input_revision') != input_revision(scenario)
+        ):
             scenario['results']['status'] = 'Not Optimized'
         return self.update_scenario(scenario)
 

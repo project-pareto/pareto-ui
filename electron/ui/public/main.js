@@ -8,8 +8,10 @@ log.transports.file.level = "info";
 
 exports.log = (entry) => log.info(entry)
 
+const crypto = require('crypto')
 const path = require('path')
-const { fileURLToPath } = require('url');
+const { fileURLToPath, pathToFileURL } = require('url');
+const prodIndexPath = path.resolve(__dirname, '../build/index.html');
 const { createAISettings } = require('./ai-settings');
 require('dotenv').config()
 
@@ -88,16 +90,43 @@ function createWindow() {
   win.loadURL(
     isDev
       ? 'http://localhost:3000'
-      : `file://${path.join(__dirname, '../build/index.html')}`
+      : pathToFileURL(prodIndexPath).href
   )
 
   return win
 }
 
 app.whenReady().then(() => {
+    const apiToken = isDev ? (process.env.PARETO_API_TOKEN || '').trim() : crypto.randomBytes(32).toString('hex');
+    const isSameLocalPath = (a, b) => {
+      const resolvedA = path.resolve(a);
+      const resolvedB = path.resolve(b);
+      return process.platform === 'win32'
+        ? resolvedA.toLowerCase() === resolvedB.toLowerCase()
+        : resolvedA === resolvedB;
+    };
+    const isTrustedFrame = event => {
+      const frame = event.senderFrame;
+      const win = BrowserWindow.fromWebContents(event.sender);
+      try {
+        const url = new URL(frame.url);
+        return Boolean(win && frame === event.sender.mainFrame && (isDev
+          ? url.origin === uiURL
+          : url.protocol === 'file:' && isSameLocalPath(fileURLToPath(url), prodIndexPath)));
+      } catch {
+        return false;
+      }
+    };
+    ipcMain.handle('pareto-api-token', event => (isTrustedFrame(event) ? apiToken : ''));
     const aiSettings = createAISettings({storage, safeStorage, request: async (method, data) => {
       try {
-        const response = await axios({method, data, url: `http://${PY_HOST}:${PY_PORT}/ai_settings`, timeout: 10000});
+        const response = await axios({
+          method,
+          data,
+          url: `http://${PY_HOST}:${PY_PORT}/ai_settings`,
+          timeout: 10000,
+          ...(apiToken ? { headers: { 'X-Pareto-Token': apiToken } } : {}),
+        });
         return response.data;
       } catch (error) {
         const detail = error.response?.data?.detail;
@@ -108,16 +137,7 @@ app.whenReady().then(() => {
     }});
     for (const operation of ['get', 'save', 'reset']) {
       ipcMain.handle(`ai-settings:${operation}`, async (event, input) => {
-        const frame = event.senderFrame;
-        const win = BrowserWindow.fromWebContents(event.sender);
-        let trusted = false;
-        try {
-          const url = new URL(frame.url);
-          trusted = Boolean(win && frame === event.sender.mainFrame && (isDev
-            ? url.origin === uiURL
-            : url.protocol === 'file:' && fileURLToPath(url) === path.join(__dirname, 'index.html')));
-        } catch {}
-        if (!trusted) return {ok: false, error: 'Settings are only available from the app window.'};
+        if (!isTrustedFrame(event)) return {ok: false, error: 'Settings are only available from the app window.'};
         try {
           return {ok: true, settings: await aiSettings(operation, input)};
         } catch (error) {
@@ -131,7 +151,10 @@ app.whenReady().then(() => {
     } else {
       let win = createWindow();
       _log('starting server')
-      const backend = startBackend(path.join(__dirname, '../py_dist/main/main'), {log: _log});
+      const backend = startBackend(path.join(__dirname, '../py_dist/main/main'), {
+        log: _log,
+        env: { ...process.env, PARETO_API_TOKEN: apiToken },
+      });
       const serverProcess = backend.child;
       stopBackendBeforeQuit(app, backend, _log);
 
@@ -140,7 +163,7 @@ app.whenReady().then(() => {
       // Start Window 
       var startUp = (url, appName, spawnedProcess, successFn=null, maxTrials=25) => {
           
-          axios.get(url).then(() => {
+          axios.get(url, apiToken ? { headers: { 'X-Pareto-Token': apiToken } } : undefined).then(() => {
               _log(`${appName} is ready at ${url}!`)
           })
           .catch(async () => {

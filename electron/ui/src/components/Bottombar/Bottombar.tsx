@@ -58,11 +58,19 @@ export default function Bottombar(props) {
     const [ validationError, setValidationError ] = useState<string | null>(null)
     const [ validationResult, setValidationResult ] = useState<ScenarioValidation | null>(null)
     const validationVersion = useRef(0);
+    const validationAdvancingRef = useRef(false);
     useEffect(() => {
+      validationAdvancingRef.current = false;
       setValidationResult(null); setValidationLoading(false); setValidationAdvancing(false); setValidationError(null);
       setOpenValidationDialog(false);
       return () => { validationVersion.current += 1; };
-    }, [id, scenario?.input_revision, props.saving, inputDataEdited]);
+    }, [id, scenario?.input_revision, inputDataEdited]);
+    useEffect(() => {
+      if (!props.saving || validationAdvancingRef.current) return;
+      validationVersion.current += 1;
+      setValidationResult(null); setValidationLoading(false); setValidationAdvancing(false); setValidationError(null);
+      setOpenValidationDialog(false);
+    }, [props.saving]);
     const handleOpenSaveModal = () => setOpenSaveModal(true);
     const handleCloseSaveModal = () => setOpenSaveModal(false);
     const handleCloseRerunModal = () => setOpenRerunModal(false);
@@ -116,7 +124,11 @@ export default function Bottombar(props) {
         handleCloseSaveModal()
         setInputDataEdited(false)
         handleSelection(key)
-        syncScenarioData()
+        if (props.onDiscardManualEdits) {
+          props.onDiscardManualEdits()
+        } else {
+          syncScenarioData()
+        }
       }
     
       const handleClick = (key) => {
@@ -187,12 +199,26 @@ export default function Bottombar(props) {
           setValidationError("No scenario selected.")
           return
         }
+        validationAdvancingRef.current = true;
         setValidationAdvancing(true)
         const version = ++validationVersion.current;
-        advanceToOptimizationSetup(port, id)
-          .then(() => {
+        const advanceRequest = props.runScenarioSave
+          ? props.runScenarioSave(id, async () => {
+              const response = await advanceToOptimizationSetup(port, id);
+              return response?.data;
+            }).then((saved) => ({ saved, hasData: Boolean(saved) }))
+          : advanceToOptimizationSetup(port, id).then((response) => {
+              if (response?.data && props.acceptSavedScenario) {
+                props.acceptSavedScenario(response.data);
+              }
+              return { saved: response?.data ?? null, hasData: Boolean(response?.data) };
+            });
+        advanceRequest
+          .then(({ hasData }) => {
             if (validationVersion.current !== version) return;
-            syncScenarioData()
+            if (!hasData) {
+              syncScenarioData();
+            }
             handleCloseValidationDialog()
             handleSelection(1)
           })
@@ -203,6 +229,7 @@ export default function Bottombar(props) {
             if (err instanceof ApiClientError && err.validation) setValidationResult(err.validation);
           })
           .finally(() => {
+            validationAdvancingRef.current = false;
             if (validationVersion.current === version) setValidationAdvancing(false)
           })
       }
@@ -215,7 +242,7 @@ export default function Bottombar(props) {
       const validateScenarioButton = <Button
                                 sx={styles.unfilled}
                                 onClick={() => handleValidateScenario()}
-                                disabled={props.saving || inputDataEdited || backgroundTasks?.includes(id)}
+                                disabled={props.saving || inputDataEdited || backgroundTasks?.some(t => String(t) === String(id))}
                                 variant="outlined"
                                 size="large"
                                 startIcon={<FactCheckIcon /> }
@@ -245,6 +272,7 @@ export default function Bottombar(props) {
                               <Button
                                 sx={styles.filled}
                                 onClick={() => handleClick(1)}
+                                disabled={Boolean(props.saving)}
                                 variant="contained"
                                 size="large"
                                 endIcon={<ArrowForwardIcon /> }

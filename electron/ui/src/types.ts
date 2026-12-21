@@ -28,6 +28,8 @@ export type {
   ScenarioId,
   ScenarioPropagation,
   OptimizationStart,
+  ScenarioUndoSnapshot,
+  ScenarioUndoEntry,
 } from './types/scenario';
 export type {
   MapUnits,
@@ -106,4 +108,6 @@ export type {
   UpdateExcelRequest,
   RunModelRequest,
   FillScenarioInputsRequest,
+  CompletionCellEdit,
+  SaveCompletionCellsRequest,
 } from './types/api';
