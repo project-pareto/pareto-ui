@@ -31,19 +31,33 @@ DEFAULT_UNITS = {'volume': 'bbl', 'distance': 'mile', 'diameter': 'inch', 'conce
                  'currency': 'USD', 'time': 'day', 'pressure': 'psi', 'elevation': 'foot',
                  'decision period': 'week', 'mass': 'g'}
 SCALAR_PARAMETER_NAMES = frozenset({'Units', 'DesalinationSurrogate'})
+RESERVED_PARAMETER_NAMES = frozenset({
+    *NODE_SETS.keys(),
+    *OPTION_SETS,
+    'ProductionTanks',
+    'TimePeriods',
+    'Units',
+    'Overview',
+    'Schematic',
+    'proprietary_data',
+})
+RESERVED_PARAMETER_NAMES_LOWER = frozenset(name.lower() for name in RESERVED_PARAMETER_NAMES)
 
 def is_scalar_parameter(name, value):
     """Recognize only the scalar dictionaries stored by older v3 readers."""
     return name in SCALAR_PARAMETER_NAMES and isinstance(value, dict) and all(
         cell is None or type(cell) in (str, int, float) for cell in value.values())
 
+INDEX_HEADER_NAMES = frozenset({
+    *(s.lower() for s in (*NODE_SETS, *OPTION_SETS, 'TimePeriods')),
+    'nodes', 'pads', 'index', 'time', 'quantity', 'freshwatersources',
+})
+
 def dimension_count(headers):
     """Match the reader's leading index columns, including duplicate NODES headers."""
-    names = {s.lower() for s in (*NODE_SETS, *OPTION_SETS, 'TimePeriods')}
-    names.update(('nodes', 'pads', 'index', 'time', 'quantity', 'freshwatersources'))
     count = 0
     for header in headers:
-        if str(header).split('.')[0].lower() not in names:
+        if str(header).split('.')[0].lower() not in INDEX_HEADER_NAMES:
             break
         count += 1
     return min(max(1, count), max(1, len(headers) - 1))
@@ -98,6 +112,6 @@ def with_horizon(data_input, periods):
         original = tables.get(name, {})
         old = flat_table(original)
         rows = [node for key in sets for node in result['df_sets'].get(key, [])]
-        header = next(iter(original), sets[0])
+        header = next(iter(original), 'NODES' if len(sets) > 1 else sets[0])
         tables[name] = {header: rows, **{p: [old.get((node, p), '') for node in rows] for p in periods}}
     return result

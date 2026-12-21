@@ -4,6 +4,7 @@ const { spawn, execFile } = require('child_process');
 // A single child.kill() leaves resource trackers and solver processes running.
 function startBackend(executable, {
   log,
+  env,
   platform = process.platform,
   spawnProcess = spawn,
   execFileProcess = execFile,
@@ -14,6 +15,7 @@ function startBackend(executable, {
     detached: platform !== 'win32',
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
+    ...(env ? { env } : {}),
   });
 
   for (const [name, stream] of [['stdout', child.stdout], ['stderr', child.stderr]]) {

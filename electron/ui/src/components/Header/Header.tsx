@@ -13,14 +13,24 @@ export default function Header(): JSX.Element {
   const {
     scenarios,
     scenarioIndex: index,
+    hasUnsavedChanges,
     handleScenarioSelection: handleSelection,
     navigateToScenarioList: navigateHome 
   } = useScenario();
   const location = useLocation();
   const showHeader = location?.pathname !== "/";
 
+    const confirmLeaveIfDirty = () =>
+      !hasUnsavedChanges || window.confirm('You have unsaved edits. Leave without saving?');
+
     const handleScenarioSelection = (event: any) => {
+      if (!confirmLeaveIfDirty()) return;
       handleSelection(event?.target?.value)
+    }
+
+    const handleNavigateHome = () => {
+      if (!confirmLeaveIfDirty()) return;
+      navigateHome?.();
     }
 
     return (
@@ -29,7 +39,7 @@ export default function Header(): JSX.Element {
         <div id="Header">
         
         <div className="titlebar">
-          <div style={{cursor:"pointer"}} onClick={() => navigateHome?.()}>
+          <div style={{cursor:"pointer"}} onClick={handleNavigateHome}>
             <div id="pareto_logo">
               <img src={logo} alt="PARETO Logo"/>
             </div>
@@ -66,7 +76,7 @@ export default function Header(): JSX.Element {
         </IconButton>
         <Menu id="app-menu" anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}
           anchorOrigin={{vertical: 'bottom', horizontal: 'right'}} transformOrigin={{vertical: 'top', horizontal: 'right'}}>
-          <MenuItem onClick={() => { setMenuAnchor(null); navigateHome?.(); }}>View scenario list</MenuItem>
+          <MenuItem onClick={() => { setMenuAnchor(null); handleNavigateHome(); }}>View scenario list</MenuItem>
           <MenuItem onClick={() => { setMenuAnchor(null); setSettingsOpen(true); }}>Settings</MenuItem>
         </Menu>
         </div>

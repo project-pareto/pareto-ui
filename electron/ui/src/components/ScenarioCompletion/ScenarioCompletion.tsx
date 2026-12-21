@@ -1,69 +1,88 @@
-import React, {useEffect, useState} from 'react';
-import {Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography} from '@mui/material';
-import {useApp} from '../../AppContext';
-import {useScenario} from '../../context/ScenarioContext';
-import {getScenarioReadiness, savePlanningHorizon} from '../../services/app.service';
-import type {Scenario, ScenarioValidationResult, ValidationIssue} from '../../types';
+import React from 'react';
+import {Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography} from '@mui/material';
+import type {Scenario, ValidationIssue} from '../../types';
 import ValidationIssues from '../ScenarioValidationDialog/ValidationIssues';
+import {CompletionInlineEditsBar, CompletionStatusHeader} from './CompletionStatusHeader';
 import IssueFill from './IssueFill';
+import {useScenarioCompletion} from './useScenarioCompletion';
 
-export default function ScenarioCompletion({scenario, disabled, onSelect}: {
-  scenario: Scenario; disabled: boolean; onSelect: (issue: ValidationIssue) => void;
+export default function ScenarioCompletion(props: {
+  scenario: Scenario;
+  disabled: boolean;
+  onSelect: (issue: ValidationIssue) => void;
+  validateSignal?: number;
+  onConsumeValidateSignal?: () => void;
+  onAdvance?: () => void;
+  syncScenarioData?: () => void;
+  onPendingInlineEditsChange?: (hasPending: boolean) => void;
 }) {
-  const {port} = useApp();
-  const {acceptSavedScenario, inputFocus} = useScenario();
-  const [readiness, setReadiness] = useState<ScenarioValidationResult | null>(null);
-  const [section, setSection] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [periodsOpen, setPeriodsOpen] = useState(false);
-  const [periodText, setPeriodText] = useState('');
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (disabled) return;
-    const controller = new AbortController();
-    setReadiness(null);
-    getScenarioReadiness(port, scenario.id, controller.signal).then(result => {
-      if (!controller.signal.aborted) { setReadiness(result); setError(null); }
-    }).catch(error => { if (!controller.signal.aborted) setError(error.message); });
-    return () => controller.abort();
-  }, [port, scenario.id, scenario.input_revision, scenario.data_input, scenario.optimization, disabled]);
-  const openPeriods = () => {
-    setPeriodText((readiness?.periods || scenario.data_input.df_sets.TimePeriods || []).join('\n'));
-    setPeriodsOpen(true);
-  };
-  useEffect(() => {
-    if (inputFocus?.table === 'TimePeriods') openPeriods();
-    // Focus follows an explicit issue selection, not every readiness refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inputFocus]);
-  const selectIssue = (issue: ValidationIssue) => {
-    if (issue.table === 'TimePeriods') { openPeriods(); return; }
-    onSelect(issue);
-  };
-  const periods = periodText.split(/[\n,]+/).map(t => t.trim()).filter(Boolean);
-  const removed = (readiness?.periods || []).filter(period => !periods.includes(period));
-  const selectedSection = readiness?.sections?.find(item => item.id === section);
-  const savePeriods = async () => {
-    setSaving(true); setError(null);
-    try {
-      const data = await savePlanningHorizon(port, scenario.id, periods, readiness?.revision);
-      acceptSavedScenario(data);
-      setPeriodsOpen(false);
-    } catch (error) { setError(error instanceof Error ? error.message : 'Unable to save planning periods.'); }
-    finally { setSaving(false); }
-  };
+  const {scenario, disabled, onAdvance} = props;
+  const {
+    port,
+    acceptSavedScenario,
+    runScenarioSave,
+    isAIAvailable,
+    isAIRunning,
+    readiness,
+    section,
+    setSection,
+    error,
+    periodsOpen,
+    setPeriodsOpen,
+    periodsError,
+    setPeriodsError,
+    periodText,
+    setPeriodText,
+    periods,
+    removed,
+    saving,
+    cellEdits,
+    savingCells,
+    cellSaveError,
+    validatingModel,
+    checkingFeasibility,
+    advancing,
+    selectedSection,
+    sectionIssues,
+    pendingDraftEntries,
+    hasInvalidDraft,
+    busy,
+    hasValidationErrors,
+    modelWasChecked,
+    openPeriods,
+    selectIssue,
+    handleCellEditChange,
+    clearCellEdits,
+    handleSaveInlineEdits,
+    handleRunValidation,
+    handleAskAI,
+    handleAdvance,
+    savePeriods,
+  } = useScenarioCompletion(props);
+
   return <Box sx={{m: 3, p: 2, border: '1px solid #c5d8e0', borderRadius: 1, bgcolor: 'white', textAlign: 'left'}}>
-    <Box sx={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2}}>
-      <Typography variant="subtitle1">Complete scenario inputs</Typography>
-      <Button onClick={openPeriods} disabled={disabled || saving}>Planning periods ({readiness?.periods?.length ?? scenario.data_input.df_sets.TimePeriods?.length ?? 0})</Button>
-    </Box>
-    {disabled ? <Typography variant="body2">Save your edits before checking completion.</Typography> : !readiness && !error ? <CircularProgress size={20} /> : null}
-    {error && !periodsOpen && <Alert severity="error">{error}</Alert>}
+    <CompletionStatusHeader
+      scenario={scenario}
+      disabled={disabled}
+      readiness={readiness}
+      error={error}
+      cellSaveError={cellSaveError}
+      busy={busy}
+      pendingCount={pendingDraftEntries.length}
+      validatingModel={validatingModel}
+      checkingFeasibility={checkingFeasibility}
+      advancing={advancing}
+      modelWasChecked={modelWasChecked}
+      hasValidationErrors={hasValidationErrors}
+      isAIAvailable={isAIAvailable}
+      isAIRunning={isAIRunning}
+      canAdvance={Boolean(!error && readiness?.valid && readiness.model_check === 'passed' && readiness.state !== 'outdated' && onAdvance)}
+      onOpenPeriods={openPeriods}
+      onValidate={solve => void handleRunValidation(solve)}
+      onAskAI={handleAskAI}
+      onAdvance={() => void handleAdvance()}
+    />
     {readiness && !disabled && <>
-      <Typography variant="body2" sx={{mb: 1}}>
-        {readiness.error_count ? `${readiness.error_count} input items need attention.` : 'Required inputs are complete. Use Validate Scenario to build the selected model and check feasibility.'}
-        {readiness.warning_count ? ` ${readiness.warning_count} assumptions to review.` : ''}
-      </Typography>
       <Box sx={{display: 'flex', gap: 1, flexWrap: 'wrap'}}>
         {(readiness.sections || []).map(item => <Chip key={item.id}
           label={`${item.title} · ${item.error_count || item.warning_count || 'complete'}`}
@@ -71,16 +90,39 @@ export default function ScenarioCompletion({scenario, disabled, onSelect}: {
           variant={section === item.id ? 'filled' : 'outlined'}
           onClick={() => setSection(section === item.id ? null : item.id)} />)}
       </Box>
+      <CompletionInlineEditsBar
+        pendingCount={pendingDraftEntries.length}
+        savingCells={savingCells}
+        disabled={busy}
+        hasInvalidDraft={hasInvalidDraft}
+        onClear={clearCellEdits}
+        onSave={() => void handleSaveInlineEdits()}
+      />
       {section && <>
         {!!selectedSection?.fillable_count && readiness.revision && <IssueFill key={`${scenario.id}-${section}`}
           port={port} scenarioId={scenario.id} revision={readiness.revision} section={section}
-          title={selectedSection.title} count={selectedSection.fillable_count} disabled={disabled || saving}
-          onSaved={acceptSavedScenario} />}
-        <ValidationIssues issues={(readiness.issues || []).filter(issue => issue.section === section)} onSelect={selectIssue} />
+          title={selectedSection.title} count={selectedSection.fillable_count} disabled={busy || pendingDraftEntries.length > 0}
+          onSaved={acceptSavedScenario}
+          onRunSave={runScenarioSave ? work => runScenarioSave(scenario.id, work) : undefined} />}
+        {sectionIssues.length === 0 ? (
+          <Typography variant="body2" color="success.main" sx={{mt: 1.5}}>
+            All items in {selectedSection?.title || 'this section'} are complete.
+          </Typography>
+        ) : (
+          <ValidationIssues
+            issues={sectionIssues}
+            onSelect={selectIssue}
+            cellEdits={cellEdits}
+            onCellEditChange={handleCellEditChange}
+            onSubmitCellEdits={() => void handleSaveInlineEdits()}
+            unitsByTable={scenario.data_input?.display_units}
+            editingDisabled={busy}
+          />
+        )}
       </>}
       {readiness.truncated && <Typography variant="caption">Showing the first issues. Completion counts include all checked inputs.</Typography>}
     </>}
-    <Dialog open={periodsOpen} onClose={() => !saving && setPeriodsOpen(false)} fullWidth maxWidth="sm">
+    <Dialog open={periodsOpen} onClose={() => { if (!saving) { setPeriodsError(null); setPeriodsOpen(false); } }} fullWidth maxWidth="sm">
       <DialogTitle>Planning periods</DialogTitle>
       <DialogContent>
         <Typography variant="body2" sx={{mb: 2}}>Each period represents one {readiness?.units?.['decision period'] || 'week'}. Forecast rates use {readiness?.units?.volume || 'bbl'}/{readiness?.units?.time || 'day'}.</Typography>
@@ -88,10 +130,10 @@ export default function ScenarioCompletion({scenario, disabled, onSelect}: {
           onChange={event => setPeriodText(event.target.value)} helperText="Separate names with commas or new lines, for example T01, T02, T03. Values stay with matching period names." />
         <Typography variant="body2" sx={{mt: 1}}>{periods.length} periods. New forecast cells will be blank.</Typography>
         {!!removed.length && <Alert severity="warning" sx={{mt: 1}}>Applying this change removes forecast values for: {removed.join(', ')}.</Alert>}
-        {error && <Alert severity="error" sx={{mt: 1}}>{error}</Alert>}
+        {periodsError && <Alert severity="error" sx={{mt: 1}}>{periodsError}</Alert>}
       </DialogContent>
-      <DialogActions><Button disabled={saving} onClick={() => setPeriodsOpen(false)}>Cancel</Button>
-        <Button disabled={saving || !periods.length || new Set(periods).size !== periods.length} variant="contained" onClick={savePeriods}>{saving ? 'Saving…' : 'Apply planning periods'}</Button></DialogActions>
+      <DialogActions><Button disabled={saving} onClick={() => { setPeriodsError(null); setPeriodsOpen(false); }}>Cancel</Button>
+        <Button disabled={busy || !periods.length || new Set(periods).size !== periods.length} variant="contained" onClick={savePeriods}>{saving ? 'Saving…' : 'Apply planning periods'}</Button></DialogActions>
     </Dialog>
   </Box>;
 }

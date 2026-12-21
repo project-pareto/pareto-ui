@@ -124,6 +124,21 @@ def fill_scenario_inputs(scenario_id: int, payload: dict = Body(...)):
             raise HTTPException(400, detail=str(error)) from error
 
 
+@router.post('/save_completion_cells/{scenario_id}')
+def save_completion_cells(scenario_id: int, payload: dict = Body(...)):
+    from app.internal.scenarios.fill import apply_cell_edits
+    with scenario_handler._db_lock:
+        scenario_handler.ensure_editable(scenario_id)
+        current = scenario_handler.get_scenario(scenario_id)
+        if payload.get('revision') != current['input_revision']:
+            raise HTTPException(409, detail='Inputs changed. Refresh completion before saving edits.')
+        try:
+            updated = apply_cell_edits(current, payload.get('edits'))
+            return scenario_handler.save_inputs(updated)
+        except ValueError as error:
+            raise HTTPException(400, detail=str(error)) from error
+
+
 @router.post("/advance_to_optimization_setup/{scenario_id}")
 async def advance_to_optimization_setup(scenario_id: int):
     """

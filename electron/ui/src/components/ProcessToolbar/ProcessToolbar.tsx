@@ -4,7 +4,8 @@ import { Grid, Box, IconButton, Divider } from '@mui/material';
 import InputIcon from '@mui/icons-material/Input';
 import SettingsIcon from '@mui/icons-material/Settings';
 import PieChartIcon from '@mui/icons-material/PieChart';
-import PopupModal from '../../components/PopupModal/PopupModal'
+import PopupModal from '../../components/PopupModal/PopupModal';
+import ChangeHistoryControls from './ChangeHistoryPopover';
 
 
 export default function ProcessToolbar(props) {
@@ -16,7 +17,7 @@ export default function ProcessToolbar(props) {
     inputDataEdited,
     handleUpdateExcel,
     setInputDataEdited,
-    syncScenarioData
+    syncScenarioData,
   } = props
   const [ openSaveModal, setOpenSaveModal ] = useState(false)
   const [ key, setKey ] =  useState(null)
@@ -34,7 +35,11 @@ export default function ProcessToolbar(props) {
     handleCloseSaveModal()
     setInputDataEdited(false)
     handleSelection(key)
-    syncScenarioData()
+    if (props.onDiscardManualEdits) {
+      props.onDiscardManualEdits()
+    } else {
+      syncScenarioData()
+    }
   }
 
   const handleClick = (key) => {
@@ -79,13 +84,28 @@ export default function ProcessToolbar(props) {
         <p style={selected === 1 ? styles.textSelected : styles.textUnselected}>Optimization Setup</p>
       </Grid>
       <Grid item xs={1.8}>
-        <IconButton aria-label="results" sx={{marginTop:'5px'}} disabled={!props.hasOptimizationStart && (!scenario || ['Draft', 'Incomplete'].includes(scenario.results.status))} style={selected === 2 ? styles.iconSelected : null} onClick={() => handleClick(2)}>
+        <IconButton aria-label="results" sx={{marginTop:'5px'}} disabled={!props.hasOptimizationStart && (!scenario || ['Draft', 'Incomplete'].includes(scenario?.results?.status))} style={selected === 2 ? styles.iconSelected : null} onClick={() => handleClick(2)}>
             <PieChartIcon fontSize="large"></PieChartIcon>
         </IconButton>
         <p style={selected === 2 ? styles.textSelected : styles.textUnselected}>Model Results</p>
       </Grid>
-      <Grid item xs={6.6}>
-        
+      <Grid item xs={6.6} sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 1, pr: 2 }}>
+        {scenario && (
+          <ChangeHistoryControls
+            canRevert={props.canRevert}
+            revertLabel={props.revertLabel}
+            isReverting={props.isReverting}
+            onRevert={props.onRevert}
+            canRedo={props.canRedo}
+            redoLabel={props.redoLabel}
+            isRedoing={props.isRedoing}
+            onRedo={props.onRedo}
+            undoHistory={props.undoHistory}
+            redoHistory={props.redoHistory}
+            inputDataEdited={inputDataEdited}
+            hasPendingCompletionEdits={props.hasPendingCompletionEdits}
+          />
+        )}
       </Grid>
       <Divider aria-label="bottom_divider"></Divider>
       </Grid>
